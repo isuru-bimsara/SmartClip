@@ -1,6 +1,8 @@
 
-import { useMemo, useState } from "react";
+
+import { useEffect, useMemo, useState } from "react";
 import "./App.css";
+import "./ImagePreview.css";
 
 type Category =
   | "Text"
@@ -11,79 +13,32 @@ type Category =
   | "Commands";
 
 type ClipItem = {
-  id: number;
+  id: string;
+  electronId?: number;
+  type?: string;
   category: Category;
   content: string;
   time: string;
   pinned: boolean;
+  imageUrl?: string;
 };
 
-const initialItems: ClipItem[] = [
-  {
-    id: 1,
-    category: "Text",
-    content:
-      "Welcome to SmartClip. Your clipboard history is always within reach.",
-    time: "Just now",
-    pinned: true,
-  },
-  {
-    id: 2,
-    category: "Code",
-    content: `const express = require("express");
-const app = express();
+type SmartClipSettings = {
+  compactClearBehavior: "hide" | "delete";
+  dragDeleteBehavior: "delete" | "hide";
+};
 
-app.use(express.json());
+type ElectronClipItem = {
+  id: number;
+  type: string;
+  category: string;
+  content: string;
+  time: string;
+  pinned: boolean;
+  imageUrl?: string;
+};
 
-app.get("/", (req, res) => {
-  res.json({
-    message: "Welcome to SmartClip API"
-  });
-});
-
-app.listen(5000, () => {
-  console.log("Server running on port 5000");
-});`,
-    time: "2 min ago",
-    pinned: false,
-  },
-  {
-    id: 3,
-    category: "Links",
-    content: "https://react.dev",
-    time: "5 min ago",
-    pinned: false,
-  },
-  {
-    id: 4,
-    category: "Text",
-    content: "SmartClip is a modern clipboard manager for Windows.",
-    time: "8 min ago",
-    pinned: false,
-  },
-  {
-    id: 5,
-    category: "Files",
-    content: "SmartClip_Project_Requirements.pdf",
-    time: "12 min ago",
-    pinned: false,
-  },
-  {
-    id: 6,
-    category: "Commands",
-    content: "npm run electron:dev",
-    time: "15 min ago",
-    pinned: false,
-  },
-  {
-    id: 7,
-    category: "Text",
-    content:
-      "Remember to commit your changes after completing the feature.",
-    time: "20 min ago",
-    pinned: true,
-  },
-];
+const initialItems: ClipItem[] = [];
 
 const categories = [
   { name: "All", icon: "▦" },
@@ -104,14 +59,115 @@ const categoryColors: Record<Category, string> = {
   Commands: "command-card",
 };
 
+function convertClipboardItem(item: ElectronClipItem): ClipItem {
+  const allowedCategories: Category[] = [
+    "Text",
+    "Images",
+    "Files",
+    "Links",
+    "Code",
+    "Commands",
+  ];
+
+  const category: Category = allowedCategories.includes(
+    item.category as Category
+  )
+    ? (item.category as Category)
+    : "Text";
+
+  return {
+    id: `real-${item.id}`,
+    electronId: item.id,
+    type: item.type,
+    category,
+    content: item.content,
+    time: item.time,
+    pinned: item.pinned ?? false,
+    imageUrl: item.imageUrl,
+  };
+}
+
+function getFileNames(content: string): string[] {
+  try {
+    const parsed = JSON.parse(content);
+
+    if (Array.isArray(parsed)) {
+      return parsed.map(String);
+    }
+  } catch {
+    // Not a file list.
+  }
+
+  return [content];
+}
+
 function App() {
-  const [items, setItems] = useState(initialItems);
+  const [items, setItems] = useState<ClipItem[]>(initialItems);
   const [activeCategory, setActiveCategory] = useState("All");
   const [search, setSearch] = useState("");
   const [view, setView] = useState<"grid" | "list">("grid");
   const [showSettings, setShowSettings] = useState(false);
+  const [settings, setSettings] = useState<SmartClipSettings>({
+    compactClearBehavior: "hide",
+    dragDeleteBehavior: "delete",
+  });
+  const [settingsSaving, setSettingsSaving] = useState(false);
+
   const [selectedCode, setSelectedCode] =
     useState<ClipItem | null>(null);
+
+  const [selectedImage, setSelectedImage] =
+    useState<ClipItem | null>(null);
+
+  // Load history and listen for updates.
+  useEffect(() => {
+    let mounted = true;
+
+    const unsubscribeClipboard =
+      window.smartClip.onClipboardUpdate((electronItem) => {
+        if (!mounted) return;
+
+        const newItem = convertClipboardItem(electronItem);
+
+        setItems((currentItems) => [
+          newItem,
+          ...currentItems.filter(
+            (item) => item.id !== newItem.id
+          ),
+        ]);
+      });
+
+    const unsubscribeHistory =
+      window.smartClip.onHistoryChanged((history) => {
+        if (!mounted) return;
+
+        setItems(history.map(convertClipboardItem));
+      });
+
+    window.smartClip
+      .getSettings()
+      .then((savedSettings) => {
+        if (mounted) setSettings(savedSettings);
+      })
+      .catch((error) => console.error("Unable to load settings:", error));
+
+    window.smartClip
+      .getClipboardHistory()
+      .then((history) => {
+        if (mounted) {
+          setItems(history.map(convertClipboardItem));
+        }
+      })
+      .catch((error) => {
+        console.error("Unable to load history:", error);
+      });
+
+    return () => {
+      mounted = false;
+      unsubscribeClipboard();
+      unsubscribeHistory();
+    };
+  }, []);
 
   const pinnedItems = useMemo(
     () => items.filter((item) => item.pinned),
@@ -132,7 +188,30 @@ function App() {
     });
   }, [items, activeCategory, search]);
 
-  function togglePin(id: number) {
+  async function updateSetting<K extends keyof SmartClipSettings>(
+    key: K,
+    value: SmartClipSettings[K]
+  ) {
+    const nextSettings = { ...settings, [key]: value };
+    setSettings(nextSettings);
+    setSettingsSaving(true);
+    try {
+      const saved = await window.smartClip.updateSettings(nextSettings);
+      setSettings(saved);
+    } catch (error) {
+      console.error("Unable to save settings:", error);
+      window.alert("Unable to save settings. Please try again.");
+      try {
+        setSettings(await window.smartClip.getSettings());
+      } catch {
+        // Keep the current UI state if settings cannot be reloaded.
+      }
+    } finally {
+      setSettingsSaving(false);
+    }
+  }
+
+  function togglePin(id: string) {
     setItems((current) =>
       current.map((item) =>
         item.id === id
@@ -142,19 +221,24 @@ function App() {
     );
   }
 
-  function deleteItem(id: number) {
-    setItems((current) =>
-      current.filter((item) => item.id !== id)
-    );
+  async function deleteItem(item: ClipItem) {
+    if (item.electronId === undefined) {
+      setItems((current) =>
+        current.filter((currentItem) => currentItem.id !== item.id)
+      );
+      return;
+    }
 
-    if (selectedCode?.id === id) {
-      setSelectedCode(null);
+    try {
+      await window.smartClip.deleteItem(item.electronId);
+    } catch (error) {
+      console.error("Unable to delete item:", error);
     }
   }
 
   async function copyItem(content: string) {
     try {
-      await navigator.clipboard.writeText(content);
+      await window.smartClip.selectItem(content);
     } catch (error) {
       console.error("Clipboard copy failed:", error);
     }
@@ -183,7 +267,39 @@ function App() {
         </div>
 
         <div className="card-content">
-          {item.category === "Code" ? (
+          {item.category === "Images" ? (
+            <div className="main-image-card-content">
+              <button
+                type="button"
+                className="main-image-thumbnail-button"
+                onClick={() => setSelectedImage(item)}
+                title="Click to view full image"
+              >
+                {item.imageUrl ? (
+                  <img
+                    src={item.imageUrl}
+                    alt="Clipboard image"
+                    className="main-image-thumbnail"
+                  />
+                ) : (
+                  <div className="main-image-unavailable">
+                    <span>▧</span>
+                    <small>Image unavailable</small>
+                  </div>
+                )}
+              </button>
+
+              <div className="main-image-details">
+                <strong>
+                  {item.content.split(/[\\/]/).pop()}
+                </strong>
+
+                <p title={item.content}>
+                  {item.content}
+                </p>
+              </div>
+            </div>
+          ) : item.category === "Code" ? (
             <button
               type="button"
               className="code-preview"
@@ -193,6 +309,14 @@ function App() {
               <pre>{item.content}</pre>
               <span>View full code ↗</span>
             </button>
+          ) : item.category === "Files" ? (
+            <div className="file-card-content">
+              {getFileNames(item.content).map((file, index) => (
+                <p key={`${file}-${index}`} title={file}>
+                  <span>▤</span> {file}
+                </p>
+              ))}
+            </div>
           ) : item.category === "Commands" ? (
             <pre>{item.content}</pre>
           ) : (
@@ -204,18 +328,20 @@ function App() {
           <span className="item-time">{item.time}</span>
 
           <div className="card-actions">
-            <button
-              className="icon-button"
-              title="Copy"
-              onClick={() => copyItem(item.content)}
-            >
-              ⧉
-            </button>
+            {item.category !== "Images" && (
+              <button
+                className="icon-button"
+                title="Copy"
+                onClick={() => copyItem(item.content)}
+              >
+                ⧉
+              </button>
+            )}
 
             <button
               className="icon-button delete-button"
               title="Delete"
-              onClick={() => deleteItem(item.id)}
+              onClick={() => void deleteItem(item)}
             >
               ×
             </button>
@@ -273,9 +399,7 @@ function App() {
             <p className="eyebrow">YOUR WORKSPACE</p>
 
             <h1>
-              {showSettings
-                ? "Settings"
-                : "Clipboard History"}
+              {showSettings ? "Settings" : "Clipboard History"}
             </h1>
 
             <p className="welcome-description">
@@ -294,11 +418,44 @@ function App() {
         {showSettings ? (
           <section className="settings-placeholder">
             <div className="empty-icon">⚙</div>
-            <h2>Settings</h2>
-            <p>
-              Application settings will be implemented in a later step.
-            </p>
+            <h2>Clipboard Actions</h2>
+            <p>Choose what happens when you clear or drag-delete items.</p>
 
+            <div className="smartclip-setting-row">
+              <div>
+                <h3>Compact Window – Clear</h3>
+                <p>Choose whether Clear only hides items in the Compact Window or deletes them everywhere.</p>
+              </div>
+              <select
+                value={settings.compactClearBehavior}
+                disabled={settingsSaving}
+                onChange={(event) =>
+                  void updateSetting("compactClearBehavior", event.target.value as SmartClipSettings["compactClearBehavior"])
+                }
+              >
+                <option value="hide">Hide only in Compact</option>
+                <option value="delete">Delete everywhere</option>
+              </select>
+            </div>
+
+            <div className="smartclip-setting-row">
+              <div>
+                <h3>Compact Window – Drag Delete</h3>
+                <p>Choose whether dragging an item to the trash deletes it globally or only hides it in Compact.</p>
+              </div>
+              <select
+                value={settings.dragDeleteBehavior}
+                disabled={settingsSaving}
+                onChange={(event) =>
+                  void updateSetting("dragDeleteBehavior", event.target.value as SmartClipSettings["dragDeleteBehavior"])
+                }
+              >
+                <option value="delete">Delete everywhere</option>
+                <option value="hide">Hide only in Compact</option>
+              </select>
+            </div>
+
+            <p>{settingsSaving ? "Saving settings..." : "Settings are saved automatically on this PC."}</p>
             <button
               className="primary-button"
               onClick={() => setShowSettings(false)}
@@ -471,6 +628,60 @@ function App() {
                   ⧉ Copy Code
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {selectedImage && (
+        <div
+          className="image-preview-overlay"
+          onClick={() => setSelectedImage(null)}
+        >
+          <div
+            className="image-preview-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Image preview"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="image-preview-header">
+              <div>
+                <span>IMAGE PREVIEW</span>
+                <h2>
+                  {selectedImage.content.split(/[\\/]/).pop()}
+                </h2>
+              </div>
+
+              <button
+                onClick={() => setSelectedImage(null)}
+                title="Close"
+              >
+                ×
+              </button>
+            </div>
+
+            <div className="image-preview-body">
+              {selectedImage.imageUrl ? (
+                <img
+                  src={selectedImage.imageUrl}
+                  alt="Full clipboard preview"
+                />
+              ) : (
+                <p>Image is unavailable.</p>
+              )}
+            </div>
+
+            <div className="image-preview-footer">
+              <span title={selectedImage.content}>
+                {selectedImage.content}
+              </span>
+
+              <button
+                onClick={() => setSelectedImage(null)}
+              >
+                Close
+              </button>
             </div>
           </div>
         </div>

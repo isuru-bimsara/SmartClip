@@ -1,5 +1,12 @@
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+
 import "../styles/CompactWindow.css";
 
 type Category =
@@ -18,9 +25,11 @@ type Category =
 
 type CompactItem = {
   id: number;
+  type?: string;
   category: Category;
   content: string;
   time: string;
+  pinned?: boolean;
   imageUrl?: string;
 };
 
@@ -33,117 +42,10 @@ type DragState = {
   leftWindow: boolean;
 };
 
-const mockItems: CompactItem[] = [
-  {
-    id: 1,
-    category: "Text",
-    content:
-      "Welcome to SmartClip. Your clipboard history is always within reach.",
-    time: "Just now",
-  },
-  {
-    id: 2,
-    category: "Code",
-    content: `const express = require("express");
-const app = express();
-
-app.use(express.json());
-
-app.get("/", (req, res) => {
-  res.json({
-    message: "Welcome to SmartClip API"
-  });
-});
-
-app.listen(5000, () => {
-  console.log("Server running on port 5000");
-});`,
-    time: "2 min ago",
-  },
-  {
-    id: 3,
-    category: "Links",
-    content: "https://react.dev",
-    time: "5 min ago",
-  },
-  {
-    id: 4,
-    category: "Text",
-    content:
-      "SmartClip is a modern clipboard manager for Windows. It helps you save, organize and quickly access your copied content.",
-    time: "8 min ago",
-  },
-  {
-    id: 5,
-    category: "Files",
-    content: "SmartClip_Project_Requirements.pdf",
-    time: "12 min ago",
-  },
-  {
-    id: 6,
-    category: "Commands",
-    content: "npm run electron:dev",
-    time: "15 min ago",
-  },
-  {
-    id: 7,
-    category: "Email",
-    content: "hello@example.com",
-    time: "18 min ago",
-  },
-  {
-    id: 8,
-    category: "Phone",
-    content: "+94 77 123 4567",
-    time: "20 min ago",
-  },
-  {
-    id: 9,
-    category: "Documents",
-    content: "SmartClip Software Requirements Specification",
-    time: "25 min ago",
-  },
-  {
-    id: 10,
-    category: "Tables",
-    content:
-      "Name | Role | Status\nJohn | Admin | Active\nJane | User | Active",
-    time: "30 min ago",
-  },
-  {
-    id: 11,
-    category: "Colors",
-    content: "#2878D4",
-    time: "35 min ago",
-  },
-  {
-    id: 12,
-    category: "Dates",
-    content: "29 November 2026, 10:30 AM",
-    time: "40 min ago",
-  },
-  {
-    id: 13,
-    category: "Images",
-    content: "Clipboard image preview",
-    time: "45 min ago",
-  },
-];
-
 const categories: Array<"All" | Category> = [
-  "All",
-  "Text",
-  "Images",
-  "Files",
-  "Links",
-  "Code",
-  "Email",
-  "Phone",
-  "Documents",
-  "Tables",
-  "Colors",
-  "Dates",
-  "Commands",
+  "All", "Text", "Images", "Files", "Links",
+  "Code", "Email", "Phone", "Documents",
+  "Tables", "Colors", "Dates", "Commands",
 ];
 
 const categoryClass: Record<Category, string> = {
@@ -176,20 +78,128 @@ const categoryTabClass: Record<Category, string> = {
   Dates: "tab-dates",
 };
 
+function getFileNames(content: string): string[] {
+  try {
+    const parsed = JSON.parse(content);
+
+    if (Array.isArray(parsed)) {
+      return parsed.map(String);
+    }
+  } catch {
+    // Not a file list.
+  }
+
+  return [content];
+}
+
+function mergeItems(
+  currentItems: CompactItem[],
+  historyItems: CompactItem[]
+): CompactItem[] {
+  const merged = new Map<number, CompactItem>();
+
+  currentItems.forEach((item) => merged.set(item.id, item));
+
+  historyItems.forEach((item) => {
+    if (!merged.has(item.id)) {
+      merged.set(item.id, item);
+    }
+  });
+
+  return Array.from(merged.values());
+}
+
 function CompactWindow() {
-  const [items, setItems] = useState(mockItems);
+  const [items, setItems] = useState<CompactItem[]>([]);
   const [activeCategory, setActiveCategory] =
     useState<"All" | Category>("All");
+
   const [search, setSearch] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
+
   const [previewItem, setPreviewItem] =
     useState<CompactItem | null>(null);
-  const [deletingId, setDeletingId] = useState<number | null>(null);
+
+  const [pendingDeleteId, setPendingDeleteId] =
+    useState<number | null>(null);
+
   const [deleteDirection, setDeleteDirection] =
     useState<"left" | "right">("right");
+
   const [isSelecting, setIsSelecting] = useState(false);
+  const [isClearing, setIsClearing] = useState(false);
 
   const dragRef = useRef<DragState | null>(null);
+
+  // ------------------------------------------------
+  // Load history and subscribe to updates
+  // ------------------------------------------------
+
+  useEffect(() => {
+    let mounted = true;
+
+    const unsubscribeClipboard =
+      window.smartClip.onClipboardUpdate((item) => {
+        if (!mounted) return;
+
+        const newItem: CompactItem = {
+          ...item,
+          category: item.category as Category,
+        };
+
+        setItems((current) => [
+          newItem,
+          ...current.filter(
+            (existing) => existing.id !== newItem.id
+          ),
+        ]);
+
+        setSelectedIndex(0);
+      });
+
+    const unsubscribeHistory =
+      window.smartClip.onHistoryChanged((history) => {
+        if (!mounted) return;
+
+        setItems(
+          history.map((item) => ({
+            ...item,
+            category: item.category as Category,
+          }))
+        );
+
+        setPendingDeleteId(null);
+      });
+
+    window.smartClip
+      .getClipboardHistory()
+      .then((history) => {
+        if (!mounted) return;
+
+        setItems((current) =>
+          mergeItems(
+            current,
+            history.map((item) => ({
+              ...item,
+              category: item.category as Category,
+            }))
+          )
+        );
+      })
+      .catch((error) => {
+        console.error("Unable to load history:", error);
+      });
+
+    return () => {
+      mounted = false;
+      unsubscribeClipboard();
+      unsubscribeHistory();
+    };
+  }, []);
+
+  // ------------------------------------------------
+  // Filter items
+  // ------------------------------------------------
 
   const filteredItems = useMemo(() => {
     return items.filter((item) => {
@@ -197,7 +207,12 @@ function CompactWindow() {
         activeCategory === "All" ||
         item.category === activeCategory;
 
-      const matchesSearch = item.content
+      const searchableContent =
+        item.category === "Files"
+          ? getFileNames(item.content).join(" ")
+          : item.content;
+
+      const matchesSearch = searchableContent
         .toLowerCase()
         .includes(search.toLowerCase());
 
@@ -205,29 +220,91 @@ function CompactWindow() {
     });
   }, [items, activeCategory, search]);
 
-  async function selectItem(item: CompactItem) {
-    if (isSelecting) return;
+  // ------------------------------------------------
+  // Select item
+  // ------------------------------------------------
 
-    setIsSelecting(true);
+  const selectItem = useCallback(
+    async (item: CompactItem) => {
+      if (isSelecting) return;
 
-    try {
-      await window.smartClip.selectItem(item.content);
-    } catch (error) {
-      console.error("Unable to select clipboard item:", error);
-      setIsSelecting(false);
-    }
-  }
+      setIsSelecting(true);
+
+      try {
+        await window.smartClip.selectItem(item.content);
+      } catch (error) {
+        console.error("Unable to select item:", error);
+        setIsSelecting(false);
+      }
+    },
+    [isSelecting]
+  );
 
   function closeWindow() {
     window.smartClip.closeCompact();
   }
 
-  // Start a left-button drag
+  // ------------------------------------------------
+  // Clear all
+  // ------------------------------------------------
+
+  async function clearAllItems() {
+    if (items.length === 0 || isClearing) return;
+
+    const confirmed = window.confirm(
+      "Clear the items from the Compact Window? The action will follow your Settings preference."
+    );
+    if (!confirmed) return;
+
+    setIsClearing(true);
+    try {
+      await window.smartClip.clearCompactView();
+      setItems([]);
+      setPendingDeleteId(null);
+      setPreviewItem(null);
+      setSelectedIndex(0);
+    } catch (error) {
+      console.error("Unable to clear Compact Window:", error);
+    } finally {
+      setIsClearing(false);
+    }
+  }
+
+  // ------------------------------------------------
+  // Delete one item
+  // ------------------------------------------------
+
+  async function deleteItem(id: number) {
+    try {
+      await window.smartClip.compactDeleteItem(id);
+
+      setItems((current) =>
+        current.filter((item) => item.id !== id)
+      );
+
+      setPendingDeleteId(null);
+
+      if (previewItem?.id === id) {
+        setPreviewItem(null);
+      }
+    } catch (error) {
+      console.error("Unable to delete item:", error);
+    }
+  }
+
+  // ------------------------------------------------
+  // Drag handlers
+  // ------------------------------------------------
+
   function handlePointerDown(
-    event: React.PointerEvent<HTMLButtonElement>,
+    event: React.PointerEvent<HTMLDivElement>,
     item: CompactItem
   ) {
-    if (event.button !== 0 || isSelecting || deletingId !== null) {
+    if (
+      event.button !== 0 ||
+      isSelecting ||
+      pendingDeleteId !== null
+    ) {
       return;
     }
 
@@ -243,9 +320,8 @@ function CompactWindow() {
     event.currentTarget.setPointerCapture(event.pointerId);
   }
 
-  // Track movement and detect whether the pointer left the window
   function handlePointerMove(
-    event: React.PointerEvent<HTMLButtonElement>,
+    event: React.PointerEvent<HTMLDivElement>,
     item: CompactItem
   ) {
     const drag = dragRef.current;
@@ -272,118 +348,116 @@ function CompactWindow() {
     if (drag.dragging) {
       drag.offsetX = offsetX;
 
-      const element = event.currentTarget;
+      event.currentTarget.style.transition = "none";
+      event.currentTarget.style.transform =
+        `translateX(${offsetX}px)`;
 
-      element.style.transition = "none";
-      element.style.transform = `translateX(${offsetX}px)`;
-      element.style.opacity = String(
-        Math.max(0.4, 1 - Math.abs(offsetX) / 350)
+      event.currentTarget.style.opacity = String(
+        Math.max(0.45, 1 - Math.abs(offsetX) / 350)
       );
     }
   }
 
-  // Restore card to its original position
-  function resetCard(element: HTMLButtonElement) {
+  function resetCard(element: HTMLDivElement) {
     element.style.transition = "";
     element.style.transform = "";
     element.style.opacity = "";
   }
 
-  // Finish drag
   function handlePointerUp(
-    event: React.PointerEvent<HTMLButtonElement>,
+    event: React.PointerEvent<HTMLDivElement>,
     item: CompactItem
   ) {
     const drag = dragRef.current;
 
     if (!drag || drag.id !== item.id) return;
 
-    const offsetX = drag.offsetX;
-    const wasDragging = drag.dragging;
-    const pointerLeftWindow = drag.leftWindow;
-
     dragRef.current = null;
 
-    const element = event.currentTarget;
-
-    // The pointer must finish inside the application window
     const pointerInsideWindow =
       event.clientX >= 0 &&
       event.clientY >= 0 &&
       event.clientX <= window.innerWidth &&
       event.clientY <= window.innerHeight;
 
-    // If it left the window, restore the card and cancel deletion
-    if (pointerLeftWindow || !pointerInsideWindow) {
-      resetCard(element);
+    if (drag.leftWindow || !pointerInsideWindow) {
+      resetCard(event.currentTarget);
       return;
     }
 
-    // A short drag is not enough to delete
-    if (wasDragging && Math.abs(offsetX) < 75) {
-      resetCard(element);
+    if (!drag.dragging) {
+      resetCard(event.currentTarget);
+      void selectItem(item);
       return;
     }
 
-    // Delete only after a horizontal drag inside the window
-    if (wasDragging && Math.abs(offsetX) >= 75) {
-      setDeleteDirection(offsetX < 0 ? "left" : "right");
-      setDeletingId(item.id);
-
-      window.setTimeout(() => {
-        setItems((current) =>
-          current.filter(
-            (currentItem) => currentItem.id !== item.id
-          )
-        );
-
-        setDeletingId(null);
-      }, 520);
-
+    if (Math.abs(drag.offsetX) < 75) {
+      resetCard(event.currentTarget);
       return;
     }
 
-    // A normal click copies the item
-    if (!wasDragging) {
-      resetCard(element);
-      selectItem(item);
-    }
+    // Drag left => trash appears on right.
+    // Drag right => trash appears on left.
+    const direction = drag.offsetX < 0 ? "left" : "right";
+
+    setDeleteDirection(direction);
+    setPendingDeleteId(item.id);
+
+    // Keep the card slightly moved until user clicks trash.
+    event.currentTarget.style.transition =
+      "transform 180ms ease, opacity 180ms ease";
+
+    event.currentTarget.style.transform =
+      `translateX(${direction === "left" ? "-45px" : "45px"})`;
+
+    event.currentTarget.style.opacity = "0.8";
   }
 
   function handlePointerCancel(
-    event: React.PointerEvent<HTMLButtonElement>
+    event: React.PointerEvent<HTMLDivElement>
   ) {
     dragRef.current = null;
     resetCard(event.currentTarget);
   }
 
-  // Right-click opens full preview
+  // ------------------------------------------------
+  // Right-click preview
+  // ------------------------------------------------
+
   function handleContextMenu(
-    event: React.MouseEvent<HTMLButtonElement>,
+    event: React.MouseEvent<HTMLDivElement>,
     item: CompactItem
   ) {
     event.preventDefault();
     setPreviewItem(item);
   }
 
+  // ------------------------------------------------
   // Keyboard navigation
+  // ------------------------------------------------
+
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
         if (previewItem) {
           setPreviewItem(null);
+        } else if (pendingDeleteId !== null) {
+          setPendingDeleteId(null);
         } else {
           closeWindow();
         }
       }
 
-      if (previewItem) return;
+      if (previewItem || pendingDeleteId !== null) return;
 
       if (event.key === "ArrowDown") {
         event.preventDefault();
 
         setSelectedIndex((current) =>
-          Math.min(current + 1, filteredItems.length - 1)
+          Math.min(
+            current + 1,
+            Math.max(filteredItems.length - 1, 0)
+          )
         );
       }
 
@@ -400,7 +474,7 @@ function CompactWindow() {
         filteredItems[selectedIndex]
       ) {
         event.preventDefault();
-        selectItem(filteredItems[selectedIndex]);
+        void selectItem(filteredItems[selectedIndex]);
       }
     }
 
@@ -409,22 +483,41 @@ function CompactWindow() {
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [filteredItems, selectedIndex, previewItem]);
+  }, [
+    filteredItems,
+    selectedIndex,
+    previewItem,
+    pendingDeleteId,
+    selectItem,
+  ]);
 
-  useEffect(() => {
-    setSelectedIndex(0);
-  }, [search, activeCategory]);
+  // ------------------------------------------------
+  // Preview content
+  // ------------------------------------------------
 
   function renderPreviewContent(item: CompactItem) {
     if (item.category === "Images") {
       return (
-        <div className="preview-image-placeholder">
-          <div className="preview-image-icon">▧</div>
-          <h3>Clipboard Image</h3>
-          <p>
-            Actual image preview will be available when
-            Windows image clipboard capture is connected.
+        <div className="compact-full-image-preview">
+          {item.imageUrl ? (
+            <img src={item.imageUrl} alt="Clipboard image" />
+          ) : (
+            <p>Image unavailable</p>
+          )}
+
+          <p className="compact-full-image-path">
+            {item.content}
           </p>
+        </div>
+      );
+    }
+
+    if (item.category === "Files") {
+      return (
+        <div className="preview-text">
+          {getFileNames(item.content).map((file, index) => (
+            <p key={`${file}-${index}`}>{file}</p>
+          ))}
         </div>
       );
     }
@@ -438,6 +531,10 @@ function CompactWindow() {
 
     return <div className="preview-text">{item.content}</div>;
   }
+
+  // ------------------------------------------------
+  // UI
+  // ------------------------------------------------
 
   return (
     <div className="compact-shell">
@@ -470,7 +567,10 @@ function CompactWindow() {
           type="text"
           placeholder="Search clipboard..."
           value={search}
-          onChange={(event) => setSearch(event.target.value)}
+          onChange={(event) => {
+            setSearch(event.target.value);
+            setSelectedIndex(0);
+          }}
         />
 
         <span className="compact-search-shortcut">ESC</span>
@@ -491,7 +591,11 @@ function CompactWindow() {
                 tabClass,
                 activeCategory === category ? "active" : "",
               ].join(" ")}
-              onClick={() => setActiveCategory(category)}
+              onClick={() => {
+                setActiveCategory(category);
+                setSelectedIndex(0);
+                setPendingDeleteId(null);
+              }}
             >
               {category}
             </button>
@@ -506,7 +610,18 @@ function CompactWindow() {
             : `${activeCategory.toUpperCase()} CLIPS`}
         </span>
 
-        <span>{filteredItems.length} items</span>
+        <div className="compact-section-actions">
+          <span>{filteredItems.length} items</span>
+
+          <button
+            className="compact-clear-button"
+            onClick={() => void clearAllItems()}
+            disabled={items.length === 0 || isClearing}
+            title="Clear Compact Window items"
+          >
+            {isClearing ? "Clearing..." : "Clear"}
+          </button>
+        </div>
       </div>
 
       <div className="compact-items">
@@ -515,20 +630,17 @@ function CompactWindow() {
             const colorClass =
               categoryClass[item.category] || "compact-text";
 
-            const isDeleting = deletingId === item.id;
+            const isPendingDelete =
+              pendingDeleteId === item.id;
 
             return (
-              <button
+              <div
                 key={item.id}
                 className={[
                   "compact-item",
                   colorClass,
                   selectedIndex === index ? "selected" : "",
-                  isDeleting
-                    ? deleteDirection === "left"
-                      ? "delete-left"
-                      : "delete-right"
-                    : "",
+                  isPendingDelete ? "compact-item-pending-delete" : "",
                 ].join(" ")}
                 onPointerDown={(event) =>
                   handlePointerDown(event, item)
@@ -543,7 +655,6 @@ function CompactWindow() {
                 onContextMenu={(event) =>
                   handleContextMenu(event, item)
                 }
-                disabled={isSelecting || isDeleting}
               >
                 <div className="compact-item-top">
                   <span className="compact-category">
@@ -560,9 +671,36 @@ function CompactWindow() {
                   item.category === "Commands" ? (
                     <pre>{item.content}</pre>
                   ) : item.category === "Images" ? (
-                    <div className="compact-image-placeholder">
-                      <span>▧</span>
-                      <span>Image preview</span>
+                    <div className="compact-image-row">
+                      <div className="compact-image-thumbnail">
+                        {item.imageUrl ? (
+                          <img
+                            src={item.imageUrl}
+                            alt="Clipboard thumbnail"
+                            draggable={false}
+                          />
+                        ) : (
+                          <span>▧</span>
+                        )}
+                      </div>
+
+                      <div
+                        className="compact-image-path"
+                        title={item.content}
+                      >
+                        <strong>
+                          {item.content.split(/[\\/]/).pop()}
+                        </strong>
+                        <span>{item.content}</span>
+                      </div>
+                    </div>
+                  ) : item.category === "Files" ? (
+                    <div className="compact-file-list">
+                      {getFileNames(item.content).map((file, i) => (
+                        <p key={`${file}-${i}`} title={file}>
+                          <span>▤</span> {file}
+                        </p>
+                      ))}
                     </div>
                   ) : (
                     <p>{item.content}</p>
@@ -570,46 +708,58 @@ function CompactWindow() {
                 </div>
 
                 <div className="compact-item-hint">
-                  Left-click to copy · Drag to delete · Right-click to preview
+                  Left-click to copy · Drag to reveal delete · Right-click to preview
                 </div>
 
-                {isDeleting && (
-                  <span
-                    className={`compact-trash ${
-                      deleteDirection === "left"
-                        ? "trash-left"
-                        : "trash-right"
-                    }`}
-                    aria-hidden="true"
-                  >
-                    <svg
-                      viewBox="0 0 48 48"
-                      width="42"
-                      height="42"
-                      fill="none"
+                {isPendingDelete && (
+                  <>
+                    <button
+                      className={`compact-trash-action ${
+                        deleteDirection === "left"
+                          ? "trash-action-right"
+                          : "trash-action-left"
+                      }`}
+                      title="Delete this item"
+                      aria-label="Delete this item"
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onPointerMove={(event) => event.stopPropagation()}
+                      onPointerUp={(event) => event.stopPropagation()}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        void deleteItem(item.id);
+                      }}
                     >
-                      <path
-                        d="M15 15h18l-2 25H17l-2-25Z"
-                        fill="#e75b69"
-                        stroke="#ffb0b7"
-                        strokeWidth="2"
-                      />
-                      <path
-                        d="M12 12h24M19 12V8h10v4"
-                        stroke="#ffb0b7"
-                        strokeWidth="3"
+                      <svg
+                        viewBox="0 0 24 24"
+                        width="23"
+                        height="23"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.8"
                         strokeLinecap="round"
-                      />
-                      <path
-                        d="M21 20v14M27 20v14"
-                        stroke="#752d3a"
-                        strokeWidth="2"
-                        strokeLinecap="round"
-                      />
-                    </svg>
-                  </span>
+                        strokeLinejoin="round"
+                      >
+                        <path d="M3 6h18" />
+                        <path d="M8 6V4h8v2" />
+                        <path d="m19 6-1 14H6L5 6" />
+                        <path d="M10 11v5M14 11v5" />
+                      </svg>
+                    </button>
+
+                    <button
+                      className="compact-delete-cancel"
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        setPendingDeleteId(null);
+                      }}
+                      title="Cancel delete"
+                    >
+                      ×
+                    </button>
+                  </>
                 )}
-              </button>
+              </div>
             );
           })
         ) : (
@@ -666,12 +816,14 @@ function CompactWindow() {
             <div className="compact-preview-footer">
               <span>{previewItem.time}</span>
 
-              <button
-                className="compact-preview-copy"
-                onClick={() => selectItem(previewItem)}
-              >
-                ⧉ Copy Item
-              </button>
+              {previewItem.category !== "Images" && (
+                <button
+                  className="compact-preview-copy"
+                  onClick={() => void selectItem(previewItem)}
+                >
+                  ⧉ Copy Item
+                </button>
+              )}
             </div>
           </div>
         </div>
