@@ -1,0 +1,3 @@
+D:/My project/SmartClip Board/cpp-backend/build/CMakeFiles/SmartClipBackend.dir
+D:/My project/SmartClip Board/cpp-backend/build/CMakeFiles/ALL_BUILD.dir
+D:/My project/SmartClip Board/cpp-backend/build/CMakeFiles/ZERO_CHECK.dir
