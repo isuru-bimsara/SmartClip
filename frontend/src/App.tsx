@@ -10,7 +10,7 @@ type Category =
   | "Files"
   | "Links"
   | "Code"
-  | "Commands";
+  | "Email";
 
 type ClipItem = {
   id: string;
@@ -47,7 +47,7 @@ const categories = [
   { name: "Files", icon: "▤" },
   { name: "Links", icon: "↗" },
   { name: "Code", icon: "</>" },
-  { name: "Commands", icon: ">_" },
+  { name: "Email", icon: "@" },
 ] as const;
 
 const categoryColors: Record<Category, string> = {
@@ -56,7 +56,7 @@ const categoryColors: Record<Category, string> = {
   Files: "file-card",
   Links: "link-card",
   Code: "code-card",
-  Commands: "command-card",
+  Email: "text-card",
 };
 
 function convertClipboardItem(item: ElectronClipItem): ClipItem {
@@ -66,7 +66,7 @@ function convertClipboardItem(item: ElectronClipItem): ClipItem {
     "Files",
     "Links",
     "Code",
-    "Commands",
+    "Email",
   ];
 
   const category: Category = allowedCategories.includes(
@@ -317,8 +317,6 @@ function App() {
                 </p>
               ))}
             </div>
-          ) : item.category === "Commands" ? (
-            <pre>{item.content}</pre>
           ) : (
             <p>{item.content}</p>
           )}

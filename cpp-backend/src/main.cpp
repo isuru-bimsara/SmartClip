@@ -5,11 +5,13 @@
 #include <iostream>
 #include <string>
 #include <vector>
-#include <sstream>
 #include <iomanip>
 #include <fstream>
 #include <cstring>
 #include <cstdlib>
+#include <sstream>
+
+#include "ContentClassifier.h"
 
 #define PIPE_NAME L"\\\\.\\pipe\\SmartClipPipe"
 
@@ -426,7 +428,7 @@ void ReadClipboard()
 
             json
                 << "{\"type\":\"files\","
-                << "\"category\":\"Files\","
+                << "\"category\":\"" << ToUTF8(SmartClip::ClassifyFiles(files)) << "\","
                 << "\"files\":[";
 
             for (size_t i = 0; i < files.size(); i++)
@@ -480,7 +482,9 @@ void ReadClipboard()
                 {
                     std::string json =
                         "{\"type\":\"text\","
-                        "\"category\":\"Text\","
+                        "\"category\":\"" +
+                        ToUTF8(SmartClip::ClassifyText(text)) +
+                        "\","
                         "\"content\":\"" +
                         EscapeJSON(ToUTF8(text)) +
                         "\"}";
@@ -574,7 +578,7 @@ int main()
 
     std::wcout
         << L"SmartClip Clipboard Monitor Started\n"
-        << L"Monitoring Text, Images and Files...\n";
+        << L"Monitoring and classifying clipboard content...\n";
 
     MSG message = {};
 

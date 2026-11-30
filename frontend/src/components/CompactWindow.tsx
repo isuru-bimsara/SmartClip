@@ -15,13 +15,7 @@ type Category =
   | "Files"
   | "Links"
   | "Code"
-  | "Email"
-  | "Phone"
-  | "Documents"
-  | "Tables"
-  | "Colors"
-  | "Dates"
-  | "Commands";
+  | "Email";
 
 type CompactItem = {
   id: number;
@@ -44,8 +38,7 @@ type DragState = {
 
 const categories: Array<"All" | Category> = [
   "All", "Text", "Images", "Files", "Links",
-  "Code", "Email", "Phone", "Documents",
-  "Tables", "Colors", "Dates", "Commands",
+  "Code", "Email",
 ];
 
 const categoryClass: Record<Category, string> = {
@@ -54,13 +47,7 @@ const categoryClass: Record<Category, string> = {
   Links: "compact-links",
   Files: "compact-files",
   Images: "compact-images",
-  Commands: "compact-commands",
   Email: "compact-email",
-  Phone: "compact-phone",
-  Documents: "compact-documents",
-  Tables: "compact-tables",
-  Colors: "compact-colors",
-  Dates: "compact-dates",
 };
 
 const categoryTabClass: Record<Category, string> = {
@@ -69,13 +56,7 @@ const categoryTabClass: Record<Category, string> = {
   Links: "tab-links",
   Files: "tab-files",
   Images: "tab-images",
-  Commands: "tab-commands",
   Email: "tab-email",
-  Phone: "tab-phone",
-  Documents: "tab-documents",
-  Tables: "tab-tables",
-  Colors: "tab-colors",
-  Dates: "tab-dates",
 };
 
 function getFileNames(content: string): string[] {
@@ -522,10 +503,7 @@ function CompactWindow() {
       );
     }
 
-    if (
-      item.category === "Code" ||
-      item.category === "Commands"
-    ) {
+    if (item.category === "Code") {
       return <pre>{item.content}</pre>;
     }
 
@@ -667,8 +645,7 @@ function CompactWindow() {
                 </div>
 
                 <div className="compact-item-content">
-                  {item.category === "Code" ||
-                  item.category === "Commands" ? (
+                  {item.category === "Code" ? (
                     <pre>{item.content}</pre>
                   ) : item.category === "Images" ? (
                     <div className="compact-image-row">
