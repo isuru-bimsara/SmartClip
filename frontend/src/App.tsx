@@ -1,16 +1,14 @@
-
-
 import { useEffect, useMemo, useState } from "react";
 import "./App.css";
 import "./ImagePreview.css";
+import SettingsPage, { type SmartClipSettings } from "./components/SettingsPage";
 
 type Category =
   | "Text"
   | "Images"
   | "Files"
   | "Links"
-  | "Code"
-  | "Email";
+  | "Code";
 
 type ClipItem = {
   id: string;
@@ -21,11 +19,6 @@ type ClipItem = {
   time: string;
   pinned: boolean;
   imageUrl?: string;
-};
-
-type SmartClipSettings = {
-  compactClearBehavior: "hide" | "delete";
-  dragDeleteBehavior: "delete" | "hide";
 };
 
 type ElectronClipItem = {
@@ -47,7 +40,6 @@ const categories = [
   { name: "Files", icon: "▤" },
   { name: "Links", icon: "↗" },
   { name: "Code", icon: "</>" },
-  { name: "Email", icon: "@" },
 ] as const;
 
 const categoryColors: Record<Category, string> = {
@@ -56,7 +48,6 @@ const categoryColors: Record<Category, string> = {
   Files: "file-card",
   Links: "link-card",
   Code: "code-card",
-  Email: "text-card",
 };
 
 function convertClipboardItem(item: ElectronClipItem): ClipItem {
@@ -66,7 +57,6 @@ function convertClipboardItem(item: ElectronClipItem): ClipItem {
     "Files",
     "Links",
     "Code",
-    "Email",
   ];
 
   const category: Category = allowedCategories.includes(
@@ -107,9 +97,23 @@ function App() {
   const [search, setSearch] = useState("");
   const [view, setView] = useState<"grid" | "list">("grid");
   const [showSettings, setShowSettings] = useState(false);
+  const [isMaximized, setIsMaximized] = useState(false);
   const [settings, setSettings] = useState<SmartClipSettings>({
     compactClearBehavior: "hide",
     dragDeleteBehavior: "delete",
+    launchAtStartup: true,
+    startMinimized: true,
+    monitoringEnabled: true,
+    retentionDays: 30,
+    compactItemLimit: 20,
+    shortcut: "Ctrl+Shift+V",
+    alwaysOnTop: true,
+    defaultView: "grid",
+    compactWidth: 380,
+    compactHeight: 520,
+    imageStorageLimitMb: 1024,
+    excludePrivateContent: true,
+    theme: "dark",
   });
   const [settingsSaving, setSettingsSaving] = useState(false);
 
@@ -144,10 +148,20 @@ function App() {
         setItems(history.map(convertClipboardItem));
       });
 
+    const unsubscribeSettings =
+      window.smartClip.onSettingsChanged((savedSettings) => {
+        if (!mounted) return;
+        setSettings(savedSettings);
+        setView(savedSettings.defaultView);
+      });
+
     window.smartClip
       .getSettings()
       .then((savedSettings) => {
-        if (mounted) setSettings(savedSettings);
+        if (mounted) {
+          setSettings(savedSettings);
+          setView(savedSettings.defaultView);
+        }
       })
       .catch((error) => console.error("Unable to load settings:", error));
 
@@ -166,6 +180,7 @@ function App() {
       mounted = false;
       unsubscribeClipboard();
       unsubscribeHistory();
+      unsubscribeSettings();
     };
   }, []);
 
@@ -244,6 +259,22 @@ function App() {
     }
   }
 
+  async function copyImageItem(item: ClipItem) {
+    if (item.electronId === undefined) {
+      console.error("Cannot copy image: missing clipboard item ID.");
+      return;
+    }
+
+    try {
+      const copied = await window.smartClip.copyImage(item.electronId);
+      if (!copied) {
+        console.error("Image copy was not completed.");
+      }
+    } catch (error) {
+      console.error("Image clipboard copy failed:", error);
+    }
+  }
+
   function renderCard(item: ClipItem) {
     return (
       <article
@@ -317,6 +348,8 @@ function App() {
                 </p>
               ))}
             </div>
+          ) : item.category === "Commands" ? (
+            <pre>{item.content}</pre>
           ) : (
             <p>{item.content}</p>
           )}
@@ -326,11 +359,23 @@ function App() {
           <span className="item-time">{item.time}</span>
 
           <div className="card-actions">
-            {item.category !== "Images" && (
+            {item.category === "Images" ? (
               <button
+                type="button"
+                className="icon-button"
+                title="Copy image to clipboard"
+                aria-label="Copy image to clipboard"
+                onClick={() => void copyImageItem(item)}
+              >
+                ⧉
+              </button>
+            ) : (
+              <button
+                type="button"
                 className="icon-button"
                 title="Copy"
-                onClick={() => copyItem(item.content)}
+                aria-label="Copy"
+                onClick={() => void copyItem(item.content)}
               >
                 ⧉
               </button>
@@ -364,9 +409,54 @@ function App() {
           </span>
         </div>
 
-        <div className="topbar-center">
-          <span className="status-dot" />
-          <span>Clipboard monitoring active</span>
+        <div
+          className={`monitor-control ${settings.monitoringEnabled ? "is-on" : "is-off"}`}
+          role="group"
+          aria-label="Clipboard monitoring control"
+          style={{
+            display: "flex", alignItems: "center", gap: 12,
+            padding: "8px 10px 8px 14px", borderRadius: 14,
+            border: settings.monitoringEnabled ? "1px solid rgba(52,211,153,.55)" : "1px solid rgba(248,113,113,.6)",
+            background: settings.monitoringEnabled
+              ? "linear-gradient(135deg, rgba(16,185,129,.20), rgba(15,23,42,.96))"
+              : "linear-gradient(135deg, rgba(239,68,68,.22), rgba(15,23,42,.96))",
+            boxShadow: settings.monitoringEnabled
+              ? "0 0 0 1px rgba(16,185,129,.08), 0 6px 22px rgba(16,185,129,.12)"
+              : "0 0 0 1px rgba(239,68,68,.08), 0 6px 22px rgba(239,68,68,.12)",
+          }}
+        >
+          <span style={{ fontSize: 20, lineHeight: 1 }} aria-hidden="true">
+            {settings.monitoringEnabled ? "◉" : "◌"}
+          </span>
+          <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 112 }}>
+            <strong style={{ fontSize: 12, letterSpacing: ".04em", color: settings.monitoringEnabled ? "#86efac" : "#fca5a5" }}>
+              {settings.monitoringEnabled ? "CLIPBOARD CAPTURE ON" : "CLIPBOARD CAPTURE OFF"}
+            </strong>
+            <span style={{ fontSize: 11, color: "#cbd5e1" }}>
+              {settings.monitoringEnabled ? "New copies are being saved" : "New copies are not being saved"}
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={settingsSaving}
+            onClick={() => void updateSetting("monitoringEnabled", !settings.monitoringEnabled)}
+            title={settings.monitoringEnabled ? "Stop clipboard monitoring" : "Start clipboard monitoring"}
+            aria-label={settings.monitoringEnabled ? "Stop clipboard monitoring" : "Start clipboard monitoring"}
+            style={{
+              border: 0, borderRadius: 10, padding: "10px 14px", minWidth: 94,
+              color: "#fff", fontWeight: 800, fontSize: 12, letterSpacing: ".02em",
+              background: settings.monitoringEnabled
+                ? "linear-gradient(135deg, #dc5656, #b91c1c)"
+                : "linear-gradient(135deg, #16a36a, #087f5b)",
+              boxShadow: settings.monitoringEnabled
+                ? "0 4px 14px rgba(220,86,86,.28)"
+                : "0 4px 14px rgba(22,163,106,.28)",
+              cursor: settingsSaving ? "wait" : "pointer", whiteSpace: "nowrap",
+              opacity: settingsSaving ? .7 : 1,
+            }}
+          >
+            {settingsSaving ? "SAVING…" : settings.monitoringEnabled ? "Ⅱ  STOP" : "▶  START"}
+          </button>
         </div>
 
         <div className="topbar-actions">
@@ -378,13 +468,36 @@ function App() {
             ⚙
           </button>
 
-          <button className="window-control" title="Minimize">
+          <button
+            className="window-control"
+            title="Minimize"
+            aria-label="Minimize window"
+            onClick={() => void window.smartClip.minimizeMainWindow()}
+          >
             −
+          </button>
+
+          <button
+            className="window-control"
+            title={isMaximized ? "Restore" : "Maximize"}
+            aria-label={isMaximized ? "Restore window" : "Maximize window"}
+            onClick={async () => {
+              try {
+                const maximized = await window.smartClip.toggleMainWindowMaximize();
+                setIsMaximized(maximized);
+              } catch (error) {
+                console.error("Unable to toggle window size:", error);
+              }
+            }}
+          >
+            {isMaximized ? "❐" : "□"}
           </button>
 
           <button
             className="window-control close-control"
             title="Close"
+            aria-label="Close window"
+            onClick={() => void window.smartClip.closeMainWindow()}
           >
             ×
           </button>
@@ -414,53 +527,12 @@ function App() {
         </section>
 
         {showSettings ? (
-          <section className="settings-placeholder">
-            <div className="empty-icon">⚙</div>
-            <h2>Clipboard Actions</h2>
-            <p>Choose what happens when you clear or drag-delete items.</p>
-
-            <div className="smartclip-setting-row">
-              <div>
-                <h3>Compact Window – Clear</h3>
-                <p>Choose whether Clear only hides items in the Compact Window or deletes them everywhere.</p>
-              </div>
-              <select
-                value={settings.compactClearBehavior}
-                disabled={settingsSaving}
-                onChange={(event) =>
-                  void updateSetting("compactClearBehavior", event.target.value as SmartClipSettings["compactClearBehavior"])
-                }
-              >
-                <option value="hide">Hide only in Compact</option>
-                <option value="delete">Delete everywhere</option>
-              </select>
-            </div>
-
-            <div className="smartclip-setting-row">
-              <div>
-                <h3>Compact Window – Drag Delete</h3>
-                <p>Choose whether dragging an item to the trash deletes it globally or only hides it in Compact.</p>
-              </div>
-              <select
-                value={settings.dragDeleteBehavior}
-                disabled={settingsSaving}
-                onChange={(event) =>
-                  void updateSetting("dragDeleteBehavior", event.target.value as SmartClipSettings["dragDeleteBehavior"])
-                }
-              >
-                <option value="delete">Delete everywhere</option>
-                <option value="hide">Hide only in Compact</option>
-              </select>
-            </div>
-
-            <p>{settingsSaving ? "Saving settings..." : "Settings are saved automatically on this PC."}</p>
-            <button
-              className="primary-button"
-              onClick={() => setShowSettings(false)}
-            >
-              Back to History
-            </button>
-          </section>
+          <SettingsPage
+            settings={settings}
+            saving={settingsSaving}
+            onChange={updateSetting}
+            onBack={() => setShowSettings(false)}
+          />
         ) : (
           <>
             <section className="toolbar">

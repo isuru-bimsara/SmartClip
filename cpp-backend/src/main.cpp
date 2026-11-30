@@ -10,16 +10,87 @@
 #include <cstring>
 #include <cstdlib>
 #include <sstream>
+#include <atomic>
+#include <thread>
+#include <chrono>
 
 #include "ContentClassifier.h"
 
 #define PIPE_NAME L"\\\\.\\pipe\\SmartClipPipe"
+#define CONTROL_PIPE_NAME L"\\\\.\\pipe\\SmartClipControlPipe"
+#define WM_SMARTCLIP_MONITOR_CONTROL (WM_APP + 101)
 
 // BI_ALPHABITFIELDS is not available in some SDK headers.
 // Windows defines its value as 6.
 #ifndef BI_ALPHABITFIELDS
 #define BI_ALPHABITFIELDS 6
 #endif
+
+std::atomic<bool> g_controlServerRunning{ true };
+HWND g_monitorWindow = nullptr;
+bool g_monitoringEnabled = true;
+
+void ControlPipeServer()
+{
+    while (g_controlServerRunning.load())
+    {
+        HANDLE pipe = CreateNamedPipeW(
+            CONTROL_PIPE_NAME,
+            PIPE_ACCESS_INBOUND,
+            PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_NOWAIT,
+            1, 0, 64, 0, nullptr
+        );
+        if (pipe == INVALID_HANDLE_VALUE)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            continue;
+        }
+
+        bool connected = false;
+        while (g_controlServerRunning.load() && !connected)
+        {
+            connected = ConnectNamedPipe(pipe, nullptr) != FALSE;
+            if (!connected)
+            {
+                DWORD error = GetLastError();
+                if (error == ERROR_PIPE_CONNECTED) connected = true;
+                else if (error == ERROR_PIPE_LISTENING)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+                else break;
+            }
+        }
+
+        if (connected && g_controlServerRunning.load())
+        {
+            char command[64] = {};
+            DWORD bytesRead = 0;
+            bool received = false;
+            while (g_controlServerRunning.load() && !received)
+            {
+                if (ReadFile(pipe, command, sizeof(command) - 1, &bytesRead, nullptr))
+                    received = bytesRead > 0;
+                else
+                {
+                    DWORD error = GetLastError();
+                    if (error != ERROR_NO_DATA && error != ERROR_MORE_DATA) break;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                }
+            }
+
+            if (received && g_monitorWindow)
+            {
+                std::string value(command, bytesRead);
+                if (value.find("PAUSE") != std::string::npos)
+                    PostMessageW(g_monitorWindow, WM_SMARTCLIP_MONITOR_CONTROL, 0, 0);
+                else if (value.find("RESUME") != std::string::npos)
+                    PostMessageW(g_monitorWindow, WM_SMARTCLIP_MONITOR_CONTROL, 1, 0);
+            }
+        }
+
+        DisconnectNamedPipe(pipe);
+        CloseHandle(pipe);
+    }
+}
 
 LRESULT CALLBACK WindowProcedure(
     HWND hwnd,
@@ -519,11 +590,29 @@ LRESULT CALLBACK WindowProcedure(
     switch (message)
     {
         case WM_CLIPBOARDUPDATE:
-            ReadClipboard();
+            if (g_monitoringEnabled) ReadClipboard();
+            return 0;
+
+        case WM_SMARTCLIP_MONITOR_CONTROL:
+            if (wParam != 0 && !g_monitoringEnabled)
+            {
+                if (AddClipboardFormatListener(hwnd))
+                {
+                    g_monitoringEnabled = true;
+                    std::wcout << L"[SmartClip] Clipboard monitoring resumed.\n";
+                }
+            }
+            else if (wParam == 0 && g_monitoringEnabled)
+            {
+                RemoveClipboardFormatListener(hwnd);
+                g_monitoringEnabled = false;
+                std::wcout << L"[SmartClip] Clipboard monitoring paused.\n";
+            }
             return 0;
 
         case WM_DESTROY:
-            RemoveClipboardFormatListener(hwnd);
+            g_controlServerRunning.store(false);
+            if (g_monitoringEnabled) RemoveClipboardFormatListener(hwnd);
             PostQuitMessage(0);
             return 0;
 
@@ -570,11 +659,15 @@ int main()
     if (!hwnd)
         return 1;
 
+    g_monitorWindow = hwnd;
+
     if (!AddClipboardFormatListener(hwnd))
     {
         DestroyWindow(hwnd);
         return 1;
     }
+
+    std::thread controlThread(ControlPipeServer);
 
     std::wcout
         << L"SmartClip Clipboard Monitor Started\n"
@@ -593,5 +686,8 @@ int main()
         DispatchMessageW(&message);
     }
 
+    g_controlServerRunning.store(false);
+    if (controlThread.joinable()) controlThread.join();
+    g_monitorWindow = nullptr;
     return 0;
 }

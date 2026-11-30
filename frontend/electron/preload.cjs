@@ -2,6 +2,10 @@ const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("smartClip", {
   selectItem: (content) => ipcRenderer.invoke("smartclip:select-item", content),
+  copyImage: (id) => ipcRenderer.invoke("smartclip:copy-image", id),
+  minimizeMainWindow: () => ipcRenderer.invoke("smartclip:minimize-main"),
+  toggleMainWindowMaximize: () => ipcRenderer.invoke("smartclip:toggle-main-maximize"),
+  closeMainWindow: () => ipcRenderer.invoke("smartclip:close-main"),
   closeCompact: () => ipcRenderer.send("smartclip:close-compact"),
   getClipboardHistory: () => ipcRenderer.invoke("smartclip:get-history"),
   deleteItem: (id) => ipcRenderer.invoke("smartclip:delete-item", id),
@@ -20,5 +24,11 @@ contextBridge.exposeInMainWorld("smartClip", {
     const listener = (_event, history) => callback(history);
     ipcRenderer.on("smartclip:history-changed", listener);
     return () => ipcRenderer.removeListener("smartclip:history-changed", listener);
+  },
+
+  onSettingsChanged: (callback) => {
+    const listener = (_event, settings) => callback(settings);
+    ipcRenderer.on("smartclip:settings-changed", listener);
+    return () => ipcRenderer.removeListener("smartclip:settings-changed", listener);
   },
 });

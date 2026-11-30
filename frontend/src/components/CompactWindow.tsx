@@ -15,7 +15,13 @@ type Category =
   | "Files"
   | "Links"
   | "Code"
-  | "Email";
+  | "Email"
+  | "Phone"
+  | "Documents"
+  | "Tables"
+  | "Colors"
+  | "Dates"
+  | "Commands";
 
 type CompactItem = {
   id: number;
@@ -38,7 +44,8 @@ type DragState = {
 
 const categories: Array<"All" | Category> = [
   "All", "Text", "Images", "Files", "Links",
-  "Code", "Email",
+  "Code", "Email", "Phone", "Documents",
+  "Tables", "Colors", "Dates", "Commands",
 ];
 
 const categoryClass: Record<Category, string> = {
@@ -47,7 +54,13 @@ const categoryClass: Record<Category, string> = {
   Links: "compact-links",
   Files: "compact-files",
   Images: "compact-images",
+  Commands: "compact-commands",
   Email: "compact-email",
+  Phone: "compact-phone",
+  Documents: "compact-documents",
+  Tables: "compact-tables",
+  Colors: "compact-colors",
+  Dates: "compact-dates",
 };
 
 const categoryTabClass: Record<Category, string> = {
@@ -56,7 +69,13 @@ const categoryTabClass: Record<Category, string> = {
   Links: "tab-links",
   Files: "tab-files",
   Images: "tab-images",
+  Commands: "tab-commands",
   Email: "tab-email",
+  Phone: "tab-phone",
+  Documents: "tab-documents",
+  Tables: "tab-tables",
+  Colors: "tab-colors",
+  Dates: "tab-dates",
 };
 
 function getFileNames(content: string): string[] {
@@ -109,6 +128,8 @@ function CompactWindow() {
 
   const [isSelecting, setIsSelecting] = useState(false);
   const [isClearing, setIsClearing] = useState(false);
+  const [monitoringEnabled, setMonitoringEnabled] = useState(true);
+  const [isUpdatingMonitoring, setIsUpdatingMonitoring] = useState(false);
 
   const dragRef = useRef<DragState | null>(null);
 
@@ -152,6 +173,18 @@ function CompactWindow() {
         setPendingDeleteId(null);
       });
 
+    const unsubscribeSettings =
+      window.smartClip.onSettingsChanged((settings) => {
+        if (mounted) setMonitoringEnabled(settings.monitoringEnabled);
+      });
+
+    window.smartClip
+      .getSettings()
+      .then((settings) => {
+        if (mounted) setMonitoringEnabled(settings.monitoringEnabled);
+      })
+      .catch((error) => console.error("Unable to load monitoring setting:", error));
+
     window.smartClip
       .getClipboardHistory()
       .then((history) => {
@@ -175,6 +208,7 @@ function CompactWindow() {
       mounted = false;
       unsubscribeClipboard();
       unsubscribeHistory();
+      unsubscribeSettings();
     };
   }, []);
 
@@ -223,6 +257,24 @@ function CompactWindow() {
 
   function closeWindow() {
     window.smartClip.closeCompact();
+  }
+
+  async function toggleMonitoring() {
+    if (isUpdatingMonitoring) return;
+    setIsUpdatingMonitoring(true);
+    try {
+      const currentSettings = await window.smartClip.getSettings();
+      const savedSettings = await window.smartClip.updateSettings({
+        ...currentSettings,
+        monitoringEnabled: !monitoringEnabled,
+      });
+      setMonitoringEnabled(savedSettings.monitoringEnabled);
+    } catch (error) {
+      console.error("Unable to update clipboard monitoring:", error);
+      window.alert("Unable to change clipboard monitoring. Please try again.");
+    } finally {
+      setIsUpdatingMonitoring(false);
+    }
   }
 
   // ------------------------------------------------
@@ -503,7 +555,10 @@ function CompactWindow() {
       );
     }
 
-    if (item.category === "Code") {
+    if (
+      item.category === "Code" ||
+      item.category === "Commands"
+    ) {
       return <pre>{item.content}</pre>;
     }
 
@@ -528,13 +583,44 @@ function CompactWindow() {
           </div>
         </div>
 
-        <button
-          className="compact-close"
-          onClick={closeWindow}
-          title="Close"
-        >
-          ×
-        </button>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <button
+            type="button"
+            onClick={() => void toggleMonitoring()}
+            disabled={isUpdatingMonitoring}
+            title={monitoringEnabled ? "Stop clipboard monitoring" : "Start clipboard monitoring"}
+            aria-label={monitoringEnabled ? "Stop clipboard monitoring" : "Start clipboard monitoring"}
+            style={{
+              // The compact header is draggable; explicitly make this control clickable.
+              WebkitAppRegion: "no-drag",
+              display: "flex", alignItems: "center", gap: 7,
+              border: monitoringEnabled ? "1px solid rgba(52,211,153,.65)" : "1px solid rgba(248,113,113,.7)",
+              borderRadius: 10, padding: "8px 10px",
+              color: "#fff",
+              background: monitoringEnabled
+                ? "linear-gradient(135deg, #0f9f6e, #087f5b)"
+                : "linear-gradient(135deg, #dc5656, #b91c1c)",
+              boxShadow: monitoringEnabled
+                ? "0 3px 12px rgba(16,185,129,.24)"
+                : "0 3px 12px rgba(239,68,68,.24)",
+              cursor: isUpdatingMonitoring ? "wait" : "pointer",
+              fontSize: 11, fontWeight: 800, letterSpacing: ".02em",
+              whiteSpace: "nowrap", opacity: isUpdatingMonitoring ? .7 : 1,
+            }}
+          >
+            <span style={{ fontSize: 15, lineHeight: 1 }} aria-hidden="true">
+              {monitoringEnabled ? "Ⅱ" : "▶"}
+            </span>
+            {isUpdatingMonitoring ? "SAVING…" : monitoringEnabled ? "STOP CAPTURE" : "START CAPTURE"}
+          </button>
+          <button
+            className="compact-close"
+            onClick={closeWindow}
+            title="Close"
+          >
+            ×
+          </button>
+        </div>
       </header>
 
       <div className="compact-search">
@@ -645,7 +731,8 @@ function CompactWindow() {
                 </div>
 
                 <div className="compact-item-content">
-                  {item.category === "Code" ? (
+                  {item.category === "Code" ||
+                  item.category === "Commands" ? (
                     <pre>{item.content}</pre>
                   ) : item.category === "Images" ? (
                     <div className="compact-image-row">
