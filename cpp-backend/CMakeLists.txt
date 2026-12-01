@@ -1,3 +1,5 @@
+
+
 cmake_minimum_required(VERSION 3.20)
 
 project(SmartClipBackend LANGUAGES CXX)
@@ -30,4 +32,6 @@ target_link_libraries(
     User32
     Shell32
     Gdi32
+    Gdiplus
+    Ole32
 )

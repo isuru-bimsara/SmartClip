@@ -245,12 +245,21 @@ function CompactWindow() {
       setIsSelecting(true);
 
       try {
+        let copied = false;
+
         if (item.type === "files" || item.category === "Files") {
-          await window.smartClip.selectFileItem(item.id);
+          copied = await window.smartClip.selectFileItem(item.id);
         } else if (item.type === "image" || item.category === "Images") {
-          await window.smartClip.copyImage(item.id);
+          copied = await window.smartClip.copyImage(item.id);
         } else {
-          await window.smartClip.selectItem(item.content);
+          copied = await window.smartClip.selectItem(item.content);
+        }
+
+        if (!copied) {
+          setIsSelecting(false);
+          window.alert(
+            "SmartClip copied the item unsuccessfully. Check the Electron main-process terminal for the exact error."
+          );
         }
       } catch (error) {
         console.error("Unable to select clipboard item:", error);
@@ -549,7 +558,7 @@ function CompactWindow() {
           )}
 
           <p className="compact-full-image-path">
-            {item.content}
+            Image saved in SmartClip
           </p>
         </div>
       );
@@ -758,14 +767,9 @@ function CompactWindow() {
                         )}
                       </div>
 
-                      <div
-                        className="compact-image-path"
-                        title={item.content}
-                      >
-                        <strong>
-                          {item.content.split(/[\\/]/).pop()}
-                        </strong>
-                        <span>{item.content}</span>
+                      <div className="compact-image-path">
+                        <strong>Clipboard image</strong>
+                        <span>Saved in local database</span>
                       </div>
                     </div>
                   ) : item.category === "Files" ? (

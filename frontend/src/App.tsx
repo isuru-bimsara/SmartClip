@@ -3,11 +3,11 @@ import "./App.css";
 import "./ImagePreview.css";
 import SettingsPage, { type SmartClipSettings } from "./components/SettingsPage";
 
-// Clipboard images are metadata-only: no bitmap bytes are retained.
+// Metadata is retained for display; the actual image pixels are stored in SQLite.
 function getImageMetadata(content: string) {
   try {
     const value = JSON.parse(content);
-    if (value?.kind === "clipboard-image-metadata") return value;
+    if (value?.kind === "clipboard-image" || value?.kind === "clipboard-image-metadata") return value;
   } catch {}
   return null;
 }
@@ -343,7 +343,7 @@ function App() {
                 ) : (
                   <div className="main-image-unavailable">
                     <span>▧</span>
-                    <small>Image data not stored</small>
+                    <small>Preview unavailable for this older item</small>
                     {getImageMetadata(item.content) && (
                       <small>
                         {getImageMetadata(item.content).width} × {getImageMetadata(item.content).height}
@@ -414,11 +414,11 @@ function App() {
               <button
                 type="button"
                 className="icon-button"
-                title="Image pixels are not stored in metadata-only mode"
-                aria-label="Image data not stored"
-                disabled
+                title="Copy image to Windows clipboard"
+                aria-label="Copy image"
+                onClick={() => void copyImageItem(item)}
               >
-                i
+                ⧉
               </button>
             ) : (
               <button
@@ -769,7 +769,7 @@ function App() {
             <div className="image-preview-header">
               <div>
                 <span>IMAGE PREVIEW</span>
-                <h2>Clipboard image metadata</h2>
+                <h2>Clipboard image</h2>
               </div>
 
               <button
@@ -789,7 +789,7 @@ function App() {
               ) : (
                 <div className="main-image-unavailable">
                   <span>▧</span>
-                  <strong>Image pixels were not stored</strong>
+                  <strong>Image preview is unavailable for this older item</strong>
                   {getImageMetadata(selectedImage.content) && (
                     <p>
                       Dimensions: {getImageMetadata(selectedImage.content).width} × {getImageMetadata(selectedImage.content).height}<br />
@@ -803,7 +803,7 @@ function App() {
             </div>
 
             <div className="image-preview-footer">
-              <span>Metadata only · Original image data is not retained</span>
+              <span>Image stored in local SQLite database</span>
 
               <button
                 onClick={() => setSelectedImage(null)}

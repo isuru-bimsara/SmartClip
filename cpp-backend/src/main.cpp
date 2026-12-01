@@ -1,8 +1,11 @@
 #include <windows.h>
 #include <shellapi.h>
 #include <shlobj.h>  // Defines DROPFILES for CF_HDROP clipboard support.
+#include <gdiplus.h>
+#include <objidl.h>
 
 #include <iostream>
+#include <algorithm>
 #include <string>
 #include <vector>
 #include <iomanip>
@@ -26,6 +29,167 @@
 #ifndef BI_ALPHABITFIELDS
 #define BI_ALPHABITFIELDS 6
 #endif
+
+
+// GDI+ is used to convert native Windows clipboard DIB data into PNG bytes.
+// The PNG is Base64-encoded because the Electron named-pipe protocol is JSON-lines.
+ULONG_PTR g_gdiplusToken = 0;
+
+std::string Base64Encode(const BYTE* data, size_t length)
+{
+    static const char alphabet[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string output;
+    output.reserve(((length + 2) / 3) * 4);
+
+    for (size_t i = 0; i < length; i += 3)
+    {
+        unsigned int value = static_cast<unsigned int>(data[i]) << 16;
+        if (i + 1 < length) value |= static_cast<unsigned int>(data[i + 1]) << 8;
+        if (i + 2 < length) value |= static_cast<unsigned int>(data[i + 2]);
+
+        output.push_back(alphabet[(value >> 18) & 0x3F]);
+        output.push_back(alphabet[(value >> 12) & 0x3F]);
+        output.push_back(i + 1 < length ? alphabet[(value >> 6) & 0x3F] : '=');
+        output.push_back(i + 2 < length ? alphabet[value & 0x3F] : '=');
+    }
+    return output;
+}
+
+bool GetPngEncoderClsid(CLSID* clsid)
+{
+    if (!clsid) return false;
+
+    UINT count = 0;
+    UINT bytes = 0;
+    if (Gdiplus::GetImageEncodersSize(&count, &bytes) != Gdiplus::Ok || bytes == 0)
+        return false;
+
+    std::vector<BYTE> buffer(bytes);
+    auto* codecs = reinterpret_cast<Gdiplus::ImageCodecInfo*>(buffer.data());
+    if (Gdiplus::GetImageEncoders(count, bytes, codecs) != Gdiplus::Ok)
+        return false;
+
+    for (UINT i = 0; i < count; ++i)
+    {
+        if (wcscmp(codecs[i].MimeType, L"image/png") == 0)
+        {
+            *clsid = codecs[i].Clsid;
+            return true;
+        }
+    }
+    return false;
+}
+
+// Convert a CF_DIB / CF_DIBV5 global-memory block to PNG Base64.
+// The caller must have the clipboard open while this function runs.
+bool ClipboardDibToPngBase64(
+    HANDLE clipboardData,
+    std::string& pngBase64,
+    long long& width,
+    long long& height,
+    WORD& bitDepth,
+    std::string& sourceFormat)
+{
+    if (!clipboardData) return false;
+
+    const SIZE_T dataSize = GlobalSize(clipboardData);
+    const BYTE* dib = static_cast<const BYTE*>(GlobalLock(clipboardData));
+    if (!dib) return false;
+
+    bool success = false;
+    HBITMAP hBitmap = nullptr;
+    HDC screenDc = GetDC(nullptr);
+
+    do
+    {
+        if (dataSize < sizeof(BITMAPINFOHEADER) || !screenDc) break;
+
+        BITMAPINFOHEADER header = {};
+        memcpy(&header, dib, sizeof(header));
+        if (header.biSize < sizeof(BITMAPINFOHEADER) ||
+            header.biSize > dataSize ||
+            header.biWidth == 0 || header.biHeight == 0 ||
+            header.biPlanes != 1)
+            break;
+
+        width = header.biWidth < 0 ? -static_cast<long long>(header.biWidth) : header.biWidth;
+        height = header.biHeight < 0 ? -static_cast<long long>(header.biHeight) : header.biHeight;
+        bitDepth = header.biBitCount;
+
+        if (width <= 0 || height <= 0 || width > 30000 || height > 30000)
+            break;
+
+        SIZE_T bitsOffset = header.biSize;
+        if (header.biBitCount <= 8)
+        {
+            DWORD colors = header.biClrUsed ? header.biClrUsed : (1u << header.biBitCount);
+            bitsOffset += static_cast<SIZE_T>(colors) * sizeof(RGBQUAD);
+        }
+        else if ((header.biCompression == BI_BITFIELDS ||
+                  header.biCompression == BI_ALPHABITFIELDS) &&
+                 header.biSize == sizeof(BITMAPINFOHEADER))
+        {
+            bitsOffset += header.biCompression == BI_ALPHABITFIELDS ? 4 * sizeof(DWORD) : 3 * sizeof(DWORD);
+        }
+
+        if (bitsOffset >= dataSize) break;
+
+        auto* info = reinterpret_cast<const BITMAPINFO*>(dib);
+        hBitmap = CreateDIBitmap(
+            screenDc,
+            reinterpret_cast<const BITMAPINFOHEADER*>(dib),
+            CBM_INIT,
+            dib + bitsOffset,
+            const_cast<BITMAPINFO*>(info),
+            DIB_RGB_COLORS
+        );
+        if (!hBitmap) break;
+
+        {
+            Gdiplus::Bitmap bitmap(hBitmap, nullptr);
+            if (bitmap.GetLastStatus() != Gdiplus::Ok) break;
+
+            IStream* stream = nullptr;
+            if (CreateStreamOnHGlobal(nullptr, TRUE, &stream) != S_OK || !stream)
+                break;
+
+            CLSID pngClsid = {};
+            if (!GetPngEncoderClsid(&pngClsid))
+            {
+                stream->Release();
+                break;
+            }
+
+            Gdiplus::Status saveStatus = bitmap.Save(stream, &pngClsid, nullptr);
+            if (saveStatus == Gdiplus::Ok)
+            {
+                HGLOBAL pngMemory = nullptr;
+                if (GetHGlobalFromStream(stream, &pngMemory) == S_OK && pngMemory)
+                {
+                    SIZE_T pngSize = GlobalSize(pngMemory);
+                    const BYTE* pngBytes = static_cast<const BYTE*>(GlobalLock(pngMemory));
+                    // Avoid sending unexpectedly huge clipboard payloads through the pipe.
+                    if (pngBytes && pngSize > 8 && pngSize <= 25 * 1024 * 1024)
+                    {
+                        pngBase64 = Base64Encode(pngBytes, pngSize);
+                        success = !pngBase64.empty();
+                    }
+                    if (pngBytes) GlobalUnlock(pngMemory);
+                }
+            }
+            stream->Release();
+        }
+    } while (false);
+
+    if (hBitmap) DeleteObject(hBitmap);
+    if (screenDc) ReleaseDC(nullptr, screenDc);
+    GlobalUnlock(clipboardData);
+
+    sourceFormat = "PNG";
+    return success;
+}
+
 
 std::atomic<bool> g_controlServerRunning{ true };
 HWND g_monitorWindow = nullptr;
@@ -525,41 +689,39 @@ std::string EscapeJSON(const std::string& value)
 void SendToElectron(const std::string& json)
 {
     HANDLE pipe = CreateFileW(
-        PIPE_NAME,
-        GENERIC_WRITE,
-        0,
-        nullptr,
-        OPEN_EXISTING,
-        0,
-        nullptr
+        PIPE_NAME, GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr
     );
 
     if (pipe == INVALID_HANDLE_VALUE)
     {
-        std::wcout
-            << L"[SmartClip] Electron pipe unavailable.\n";
-
+        std::wcout << L"[SmartClip] Electron pipe unavailable.\n";
         return;
     }
 
     std::string message = json + "\n";
+    size_t offset = 0;
+    bool success = true;
 
-    DWORD bytesWritten = 0;
-
-    BOOL success = WriteFile(
-        pipe,
-        message.data(),
-        static_cast<DWORD>(message.size()),
-        &bytesWritten,
-        nullptr
-    );
-
-    if (!success)
+    while (offset < message.size())
     {
-        std::wcout
-            << L"[SmartClip] Failed to send clipboard data.\n";
+        DWORD chunk = static_cast<DWORD>(
+            (std::min)(message.size() - offset, static_cast<size_t>(1024 * 1024))
+        );
+        DWORD bytesWritten = 0;
+        if (!WriteFile(pipe, message.data() + offset, chunk, &bytesWritten, nullptr) ||
+            bytesWritten == 0)
+        {
+            success = false;
+            break;
+        }
+        offset += bytesWritten;
     }
 
+    if (!success)
+        std::wcout << L"[SmartClip] Failed to send clipboard data. Win32 error: "
+                   << GetLastError() << L"\n";
+
+    FlushFileBuffers(pipe);
     CloseHandle(pipe);
 }
 
@@ -668,43 +830,43 @@ void ReadClipboard()
         }
     }
 
-    // 2. Clipboard image without a source file: capture metadata only.
-    // No bitmap bytes are written to disk or sent through the named pipe.
+    // 2. Raw clipboard images (screenshots, snips, copied image pixels).
+    // Explorer files were already handled above as CF_HDROP path references.
     if (IsClipboardFormatAvailable(CF_DIBV5) ||
         IsClipboardFormatAvailable(CF_DIB))
     {
-        UINT format = IsClipboardFormatAvailable(CF_DIBV5) ? CF_DIBV5 : CF_DIB;
-        HANDLE data = GetClipboardData(format);
-        if (data)
+        const bool isDibV5 = IsClipboardFormatAvailable(CF_DIBV5) != FALSE;
+        const UINT format = isDibV5 ? CF_DIBV5 : CF_DIB;
+        HANDLE imageHandle = GetClipboardData(format);
+
+        std::string imageBase64;
+        std::string sourceFormat;
+        long long imageWidth = 0;
+        long long imageHeight = 0;
+        WORD imageBitDepth = 0;
+
+        if (imageHandle && ClipboardDibToPngBase64(
+                imageHandle, imageBase64, imageWidth, imageHeight,
+                imageBitDepth, sourceFormat))
         {
-            SIZE_T dataSize = GlobalSize(data);
-            const BYTE* dibData = static_cast<const BYTE*>(GlobalLock(data));
-            if (dibData && dataSize >= sizeof(BITMAPINFOHEADER))
-            {
-                BITMAPINFOHEADER header = {};
-                memcpy(&header, dibData, sizeof(BITMAPINFOHEADER));
-                if (header.biSize >= sizeof(BITMAPINFOHEADER) && header.biSize <= dataSize)
-                {
-                    const long long width = header.biWidth < 0 ? -static_cast<long long>(header.biWidth) : header.biWidth;
-                    const long long height = header.biHeight < 0 ? -static_cast<long long>(header.biHeight) : header.biHeight;
-                    std::ostringstream json;
-                    json << "{\"type\":\"image\",\"category\":\"Images\",\"content\":\""
-                         << EscapeJSON("{\\\"kind\\\":\\\"clipboard-image-metadata\\\","
-                                       "\\\"width\\\":" + std::to_string(width) +
-                                       ",\\\"height\\\":" + std::to_string(height) +
-                                       ",\\\"bitDepth\\\":" + std::to_string(header.biBitCount) +
-                                       ",\\\"format\\\":\\\"" + (format == CF_DIBV5 ? "DIBV5" : "DIB") +
-                                       "\\\",\\\"estimatedBytes\\\":" + std::to_string(dataSize) + "}")
-                         << "\"}";
-                    GlobalUnlock(data);
-                    CloseClipboard();
-                    std::wcout << L"[SmartClip] Image metadata captured (image bytes not stored).\\n";
-                    SendToElectron(json.str());
-                    return;
-                }
-            }
-            if (dibData) GlobalUnlock(data);
+            std::ostringstream metadata;
+            metadata << "{\"kind\":\"clipboard-image\",\"width\":" << imageWidth
+                     << ",\"height\":" << imageHeight
+                     << ",\"bitDepth\":" << imageBitDepth
+                     << ",\"format\":\"PNG\"}";
+
+            std::ostringstream json;
+            json << "{\"type\":\"image\",\"category\":\"Images\",\"content\":\""
+                 << EscapeJSON(metadata.str())
+                 << "\",\"imageBase64\":\"" << imageBase64 << "\"}";
+
+            CloseClipboard();
+            std::wcout << L"[SmartClip] Clipboard image captured: "
+                       << imageWidth << L"x" << imageHeight << L"\n";
+            SendToElectron(json.str());
+            return;
         }
+        std::wcerr << L"[SmartClip] Could not convert clipboard DIB to PNG.\n";
     }
 
     // 3. Text
@@ -811,6 +973,13 @@ LRESULT CALLBACK WindowProcedure(
 
 int main()
 {
+    Gdiplus::GdiplusStartupInput gdiplusStartupInput;
+    if (Gdiplus::GdiplusStartup(&g_gdiplusToken, &gdiplusStartupInput, nullptr) != Gdiplus::Ok)
+    {
+        std::wcerr << L"[SmartClip] GDI+ initialization failed.\n";
+        return 1;
+    }
+
     const wchar_t CLASS_NAME[] =
         L"SmartClipClipboardWindow";
 
@@ -821,7 +990,10 @@ int main()
     windowClass.lpszClassName = CLASS_NAME;
 
     if (!RegisterClassW(&windowClass))
+    {
+        Gdiplus::GdiplusShutdown(g_gdiplusToken);
         return 1;
+    }
 
     HWND hwnd = CreateWindowExW(
         0,
@@ -836,13 +1008,17 @@ int main()
     );
 
     if (!hwnd)
+    {
+        Gdiplus::GdiplusShutdown(g_gdiplusToken);
         return 1;
+    }
 
     g_monitorWindow = hwnd;
 
     if (!AddClipboardFormatListener(hwnd))
     {
         DestroyWindow(hwnd);
+        Gdiplus::GdiplusShutdown(g_gdiplusToken);
         return 1;
     }
 
@@ -884,9 +1060,9 @@ int main()
     if (controlThread.joinable()) controlThread.join();
     if (pasteThread.joinable()) pasteThread.join();
     g_monitorWindow = nullptr;
+    Gdiplus::GdiplusShutdown(g_gdiplusToken);
     return 0;
 }
-
 
 
 
