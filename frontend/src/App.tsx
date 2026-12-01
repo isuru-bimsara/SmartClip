@@ -3,6 +3,16 @@ import "./App.css";
 import "./ImagePreview.css";
 import SettingsPage, { type SmartClipSettings } from "./components/SettingsPage";
 
+// Clipboard images are metadata-only: no bitmap bytes are retained.
+function getImageMetadata(content: string) {
+  try {
+    const value = JSON.parse(content);
+    if (value?.kind === "clipboard-image-metadata") return value;
+  } catch {}
+  return null;
+}
+
+
 type Category =
   | "Text"
   | "Images"
@@ -19,6 +29,8 @@ type ClipItem = {
   time: string;
   pinned: boolean;
   imageUrl?: string;
+  fileStatus?: string;
+  filePaths?: string[];
 };
 
 type ElectronClipItem = {
@@ -29,6 +41,9 @@ type ElectronClipItem = {
   time: string;
   pinned: boolean;
   imageUrl?: string;
+  fileStatus?: string;
+  file_status?: string;
+  filePaths?: string[];
 };
 
 const initialItems: ClipItem[] = [];
@@ -74,6 +89,8 @@ function convertClipboardItem(item: ElectronClipItem): ClipItem {
     time: item.time,
     pinned: item.pinned ?? false,
     imageUrl: item.imageUrl,
+    fileStatus: item.fileStatus || item.file_status || "available",
+    filePaths: item.filePaths || (item.type === "files" ? getFileNames(item.content) : []),
   };
 }
 
@@ -226,14 +243,15 @@ function App() {
     }
   }
 
-  function togglePin(id: string) {
-    setItems((current) =>
-      current.map((item) =>
-        item.id === id
-          ? { ...item, pinned: !item.pinned }
-          : item
-      )
-    );
+  async function togglePin(id: string) {
+    const item = items.find((current) => current.id === id);
+    if (!item || item.electronId === undefined) return;
+
+    try {
+      await window.smartClip.togglePin(item.electronId);
+    } catch (error) {
+      console.error("Unable to update pinned item:", error);
+    }
   }
 
   async function deleteItem(item: ClipItem) {
@@ -256,6 +274,16 @@ function App() {
       await window.smartClip.selectItem(content);
     } catch (error) {
       console.error("Clipboard copy failed:", error);
+    }
+  }
+
+  async function pasteFileItem(item: ClipItem) {
+    if (item.electronId === undefined) return;
+    try {
+      await window.smartClip.selectFileItem(item.electronId);
+    } catch (error) {
+      console.error("File clipboard copy failed:", error);
+      window.alert(error instanceof Error ? error.message : "Unable to copy file reference.");
     }
   }
 
@@ -315,19 +343,27 @@ function App() {
                 ) : (
                   <div className="main-image-unavailable">
                     <span>▧</span>
-                    <small>Image unavailable</small>
+                    <small>Image data not stored</small>
+                    {getImageMetadata(item.content) && (
+                      <small>
+                        {getImageMetadata(item.content).width} × {getImageMetadata(item.content).height}
+                      </small>
+                    )}
                   </div>
                 )}
               </button>
 
               <div className="main-image-details">
-                <strong>
-                  {item.content.split(/[\\/]/).pop()}
-                </strong>
-
-                <p title={item.content}>
-                  {item.content}
-                </p>
+                <strong>Clipboard image</strong>
+                {getImageMetadata(item.content) ? (
+                  <p>
+                    {getImageMetadata(item.content).width} × {getImageMetadata(item.content).height}
+                    {" · "}{getImageMetadata(item.content).bitDepth}-bit
+                    {" · "}{getImageMetadata(item.content).format}
+                  </p>
+                ) : (
+                  <p>Legacy image record — metadata unavailable</p>
+                )}
               </div>
             </div>
           ) : item.category === "Code" ? (
@@ -344,9 +380,14 @@ function App() {
             <div className="file-card-content">
               {getFileNames(item.content).map((file, index) => (
                 <p key={`${file}-${index}`} title={file}>
-                  <span>▤</span> {file}
+                  <span>▤</span> {file.split(/[\\/]/).pop()}
                 </p>
               ))}
+              <small className={`file-status ${item.fileStatus || "available"}`}>
+                {item.fileStatus === "moved" ? "Moved — location updated" :
+                 item.fileStatus === "not_found" ? "Location not found" :
+                 item.fileStatus === "drive_unavailable" ? "Drive unavailable" : "Available"}
+              </small>
             </div>
           ) : item.category === "Commands" ? (
             <pre>{item.content}</pre>
@@ -359,15 +400,25 @@ function App() {
           <span className="item-time">{item.time}</span>
 
           <div className="card-actions">
-            {item.category === "Images" ? (
+            {item.category === "Files" ? (
               <button
                 type="button"
                 className="icon-button"
-                title="Copy image to clipboard"
-                aria-label="Copy image to clipboard"
-                onClick={() => void copyImageItem(item)}
+                title="Copy file reference to Windows clipboard"
+                aria-label="Copy files"
+                onClick={() => void pasteFileItem(item)}
               >
                 ⧉
+              </button>
+            ) : item.category === "Images" ? (
+              <button
+                type="button"
+                className="icon-button"
+                title="Image pixels are not stored in metadata-only mode"
+                aria-label="Image data not stored"
+                disabled
+              >
+                i
               </button>
             ) : (
               <button
@@ -718,9 +769,7 @@ function App() {
             <div className="image-preview-header">
               <div>
                 <span>IMAGE PREVIEW</span>
-                <h2>
-                  {selectedImage.content.split(/[\\/]/).pop()}
-                </h2>
+                <h2>Clipboard image metadata</h2>
               </div>
 
               <button
@@ -738,14 +787,23 @@ function App() {
                   alt="Full clipboard preview"
                 />
               ) : (
-                <p>Image is unavailable.</p>
+                <div className="main-image-unavailable">
+                  <span>▧</span>
+                  <strong>Image pixels were not stored</strong>
+                  {getImageMetadata(selectedImage.content) && (
+                    <p>
+                      Dimensions: {getImageMetadata(selectedImage.content).width} × {getImageMetadata(selectedImage.content).height}<br />
+                      Bit depth: {getImageMetadata(selectedImage.content).bitDepth}<br />
+                      Format: {getImageMetadata(selectedImage.content).format}<br />
+                      Approx. clipboard size: {getImageMetadata(selectedImage.content).estimatedBytes} bytes
+                    </p>
+                  )}
+                </div>
               )}
             </div>
 
             <div className="image-preview-footer">
-              <span title={selectedImage.content}>
-                {selectedImage.content}
-              </span>
+              <span>Metadata only · Original image data is not retained</span>
 
               <button
                 onClick={() => setSelectedImage(null)}
@@ -770,3 +828,24 @@ function App() {
 }
 
 export default App;
+
+
+// File tracking status helper. Use inside the file-history card when rendering file items:
+// <FileAvailabilityStatus status={item.fileStatus || item.file_status || "available"} />
+export function FileAvailabilityStatus({ status }: {
+  status: "available" | "moved" | "not_found" | "drive_unavailable";
+}) {
+  const labels = {
+    available: "Available",
+    moved: "Moved — location updated",
+    not_found: "Location Not Found",
+    drive_unavailable: "Drive Unavailable",
+  };
+  const styles = {
+    available: "text-emerald-400",
+    moved: "text-sky-400",
+    not_found: "text-red-400",
+    drive_unavailable: "text-amber-400",
+  };
+  return <span className={`text-xs font-medium ${styles[status]}`}>{labels[status]}</span>;
+}
