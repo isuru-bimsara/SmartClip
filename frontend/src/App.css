@@ -1,6 +1,6 @@
 
 /* ================================
-   APP LAYOUT
+   APP LAYOUT = app.css
 ================================ */
 
 .app-shell {
@@ -853,4 +853,119 @@
   .code-modal-content {
     max-height: 65vh;
   }
+}
+
+/* =================================
+   DATE-WISE CLIPBOARD HISTORY
+================================= */
+
+.date-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+}
+
+.date-group {
+  width: 100%;
+}
+
+.date-group-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid #26364d;
+}
+
+.date-group-heading > div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.date-group-heading h3 {
+  margin: 0;
+  color: #dce7f5;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.date-group-icon {
+  color: #73aaff;
+  font-size: 17px;
+}
+
+.date-delete-button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 11px;
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  border-radius: 7px;
+  background: rgba(127, 29, 29, 0.18);
+  color: #fca5a5;
+  font-size: 10px;
+  cursor: pointer;
+  transition: 0.2s ease;
+}
+
+.date-delete-button:hover {
+  background: #8f2938;
+  border-color: #e45b6d;
+  color: white;
+}
+
+.date-delete-button span {
+  font-size: 16px;
+  line-height: 1;
+}
+
+@media (max-width: 600px) {
+  .date-group-heading h3 {
+    font-size: 11px;
+  }
+
+  .date-delete-button {
+    padding: 6px 8px;
+    font-size: 9px;
+  }
+}
+
+
+/* Per-date expand / collapse control */
+.date-expand-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  margin-top: 12px;
+  padding: 10px 14px;
+  border: 1px solid rgba(115, 170, 255, 0.24);
+  border-radius: 9px;
+  background: rgba(45, 85, 145, 0.12);
+  color: #9fc5ff;
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+}
+
+.date-expand-button:hover {
+  background: rgba(45, 85, 145, 0.25);
+  border-color: rgba(115, 170, 255, 0.5);
+  color: #d5e6ff;
+}
+
+.date-expand-arrow {
+  display: inline-block;
+  font-size: 15px;
+  line-height: 1;
+  transition: transform 0.2s ease;
+}
+
+.date-expand-arrow.expanded {
+  transform: rotate(180deg);
 }
