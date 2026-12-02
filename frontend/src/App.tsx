@@ -803,7 +803,7 @@ function App() {
             </div>
 
             <div className="image-preview-footer">
-              <span>Image stored in local SQLite database</span>
+              <span>Image preview</span>
 
               <button
                 onClick={() => setSelectedImage(null)}

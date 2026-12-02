@@ -2,6 +2,7 @@
 /* ==================================================
    SMARTCLIP - COMPACT WINDOW
    Combined stylesheet
+   CompactWindow.css
 ================================================== */
 
 * {
@@ -1003,83 +1004,7 @@
   background: #398ce8;
 }
 
-/* ==================================================
-   MAIN WINDOW IMAGE PREVIEW
-================================================== */
-
-.main-image-card-content {
-  width: 100%;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 14px;
-}
-
-.main-image-thumbnail-button {
-  width: 120px;
-  height: 100px;
-  flex-shrink: 0;
-  padding: 0;
-  overflow: hidden;
-  display: grid;
-  place-items: center;
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  border-radius: 9px;
-  background: rgba(20, 10, 40, 0.5);
-  cursor: zoom-in;
-}
-
-.main-image-thumbnail {
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  transition: transform 0.2s ease;
-}
-
-.main-image-thumbnail-button:hover .main-image-thumbnail {
-  transform: scale(1.06);
-}
-
-.main-image-unavailable {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 5px;
-  color: #d9c3f5;
-}
-
-.main-image-unavailable span {
-  font-size: 28px;
-}
-
-.main-image-unavailable small {
-  font-size: 9px;
-}
-
-.main-image-details {
-  min-width: 0;
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-
-.main-image-details strong {
-  color: #f2eaff;
-  font-size: 12px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.main-image-details p {
-  margin: 0;
-  color: #c4b3df;
-  font-size: 10px;
-  line-height: 1.6;
-  overflow-wrap: anywhere;
-  word-break: break-word;
-}
+/* File cards (shared by compact history UI) */
 
 .file-card-content {
   display: flex;
@@ -1099,149 +1024,29 @@
   margin-right: 5px;
 }
 
-/* Main image preview modal */
-
-.image-preview-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 2000;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 25px;
-  background: rgba(3, 8, 18, 0.88);
-  backdrop-filter: blur(7px);
-}
-
-.image-preview-modal {
-  width: min(900px, 95%);
-  max-height: 90vh;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  border: 1px solid #55417a;
-  border-radius: 14px;
-  background: #111b2d;
-  box-shadow: 0 25px 80px rgba(0, 0, 0, 0.55);
-}
-
-.image-preview-header {
-  flex-shrink: 0;
-  padding: 16px 20px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 15px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
-}
-
-.image-preview-header span {
-  color: #c8a8ff;
-  font-size: 9px;
-  font-weight: 700;
-  letter-spacing: 1.2px;
-}
-
-.image-preview-header h2 {
-  margin: 5px 0 0;
-  color: #f2eaff;
-  font-size: 14px;
-}
-
-.image-preview-header button {
-  width: 32px;
-  height: 32px;
-  border: none;
-  border-radius: 7px;
-  background: transparent;
-  color: #d6c6ef;
-  font-size: 23px;
-  cursor: pointer;
-}
-
-.image-preview-header button:hover {
-  background: #a5364a;
-  color: white;
-}
-
-.image-preview-body {
-  min-height: 180px;
-  max-height: 65vh;
-  padding: 18px;
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  overflow: auto;
-  background: #080f1d;
-}
-
-.image-preview-body img {
-  max-width: 100%;
-  max-height: 60vh;
-  object-fit: contain;
-  border-radius: 5px;
-}
-
-.image-preview-body p {
-  color: #b7c6db;
-}
-
-.image-preview-footer {
-  padding: 12px 18px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 15px;
-  border-top: 1px solid rgba(255, 255, 255, 0.12);
-}
-
-.image-preview-footer span {
-  min-width: 0;
-  color: #aabbd2;
-  font-size: 9px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.image-preview-footer button {
-  flex-shrink: 0;
-  padding: 7px 13px;
-  border: 1px solid #59447e;
-  border-radius: 6px;
-  background: #30244b;
-  color: #e8d8ff;
-  font-size: 10px;
-  cursor: pointer;
-}
-
 /* ==================================================
    SCROLLBARS
 ================================================== */
 
 .compact-items::-webkit-scrollbar,
-.compact-preview-content::-webkit-scrollbar,
-.image-preview-body::-webkit-scrollbar {
+.compact-preview-content::-webkit-scrollbar {
   width: 5px;
   height: 5px;
 }
 
 .compact-items::-webkit-scrollbar-track,
-.compact-preview-content::-webkit-scrollbar-track,
-.image-preview-body::-webkit-scrollbar-track {
+.compact-preview-content::-webkit-scrollbar-track-track {
   background: transparent;
 }
 
 .compact-items::-webkit-scrollbar-thumb,
-.compact-preview-content::-webkit-scrollbar-thumb,
-.image-preview-body::-webkit-scrollbar-thumb {
+.compact-preview-content::-webkit-scrollbar-thumb-thumb {
   background: #304966;
   border-radius: 10px;
 }
 
 .compact-items::-webkit-scrollbar-thumb:hover,
-.compact-preview-content::-webkit-scrollbar-thumb:hover,
-.image-preview-body::-webkit-scrollbar-thumb:hover {
+.compact-preview-content::-webkit-scrollbar-thumb:hover-thumb:hover {
   background: #5277a1;
 }
 
