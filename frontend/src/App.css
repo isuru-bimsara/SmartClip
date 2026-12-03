@@ -4,7 +4,9 @@
 ================================ */
 
 .app-shell {
-  min-height: 100vh;
+  height: 100vh;
+  min-height: 0;
+  overflow: hidden;
   background: #0b1220;
   color: #e5edf8;
   display: flex;
@@ -13,6 +15,7 @@
 
 .topbar {
   height: 64px;
+  flex-shrink: 0;
   padding: 0 34px;
   display: flex;
   align-items: center;
@@ -62,6 +65,11 @@
   box-shadow: 0 0 10px #35ce8b66;
 }
 
+/* Ensure monitoring controls remain clickable in Electron frameless windows. */
+.monitor-control {
+  -webkit-app-region: no-drag;
+}
+
 .topbar-actions {
   display: flex;
   align-items: center;
@@ -109,6 +117,9 @@
   width: min(1100px, calc(100% - 68px));
   margin: 0 auto;
   flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
   padding: 38px 0 55px;
 }
 
@@ -775,6 +786,7 @@
 
 .app-footer {
   min-height: 42px;
+  flex-shrink: 0;
   padding: 0 34px;
   display: flex;
   justify-content: space-between;
@@ -933,8 +945,8 @@
   }
 }
 
-
 /* Per-date expand / collapse control */
+
 .date-expand-button {
   display: flex;
   align-items: center;

@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import "./App.css";
 import "./ImagePreview.css";
-import SettingsPage, { type SmartClipSettings } from "./components/SettingsPage";
+import SettingsPage, { type SmartClipSettings, type UpdateStatus } from "./components/SettingsPage";
 
 // Metadata is retained for display; the actual image pixels are stored in SQLite.
 function getImageMetadata(content: string) {
@@ -154,6 +154,7 @@ function App() {
     theme: "dark",
   });
   const [settingsSaving, setSettingsSaving] = useState(false);
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatus>({ status: "idle" });
 
   const [selectedCode, setSelectedCode] =
     useState<ClipItem | null>(null);
@@ -175,6 +176,10 @@ function App() {
   // Load history and listen for updates.
   useEffect(() => {
     let mounted = true;
+
+    const unsubscribeUpdate = window.smartClip.onUpdateStatus((status) => {
+      if (mounted) setUpdateStatus(status);
+    });
 
     const unsubscribeClipboard =
       window.smartClip.onClipboardUpdate((electronItem) => {
@@ -230,6 +235,7 @@ function App() {
       unsubscribeClipboard();
       unsubscribeHistory();
       unsubscribeSettings();
+      unsubscribeUpdate();
     };
   }, []);
 
@@ -273,6 +279,25 @@ function App() {
     } finally {
       setSettingsSaving(false);
     }
+  }
+
+  async function checkForUpdates() {
+    setUpdateStatus({ status: "checking" });
+    const result = await window.smartClip.checkForUpdates();
+    if (!result?.ok) {
+      setUpdateStatus({ status: "error", message: result?.message || "Unable to check for updates." });
+    }
+  }
+
+  async function downloadUpdate() {
+    const result = await window.smartClip.downloadUpdate();
+    if (!result?.ok) {
+      setUpdateStatus({ status: "error", message: result?.message || "Unable to download update." });
+    }
+  }
+
+  async function installUpdate() {
+    await window.smartClip.installUpdate();
   }
 
   async function togglePin(id: string) {
@@ -683,6 +708,10 @@ function App() {
           <SettingsPage
             settings={settings}
             saving={settingsSaving}
+            updateStatus={updateStatus}
+            onCheckForUpdates={checkForUpdates}
+            onDownloadUpdate={downloadUpdate}
+            onInstallUpdate={installUpdate}
             onChange={updateSetting}
             onBack={() => setShowSettings(false)}
           />

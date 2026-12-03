@@ -20,8 +20,19 @@ export type SmartClipSettings = {
   theme: "dark";
 };
 
+export type UpdateStatus = {
+  status: "idle" | "checking" | "available" | "not-available" | "downloading" | "downloaded" | "error";
+  version?: string | null;
+  percent?: number;
+  message?: string;
+};
+
 type Props = {
   settings: SmartClipSettings;
+  updateStatus: UpdateStatus;
+  onCheckForUpdates: () => Promise<void>;
+  onDownloadUpdate: () => Promise<void>;
+  onInstallUpdate: () => Promise<void>;
   saving: boolean;
   onChange: <K extends keyof SmartClipSettings>(
     key: K,
@@ -76,6 +87,10 @@ export default function SettingsPage({
   saving,
   onChange,
   onBack,
+  updateStatus,
+  onCheckForUpdates,
+  onDownloadUpdate,
+  onInstallUpdate,
 }: Props) {
   const [active, setActive] = useState<SectionId>("general");
   const [shortcutDraft, setShortcutDraft] = useState(settings.shortcut);
@@ -528,13 +543,40 @@ export default function SettingsPage({
               />
 
               <SettingRow
-                title="Updates"
-                description="Application update functionality will be available in a future release."
+                title="Application updates"
+                description="Check GitHub for a newer SmartClip version. Updates are downloaded only when you choose."
               >
-                <span className="settings-readonly-pill">
-                  Coming soon
-                </span>
+                <div className="update-actions">
+                  {updateStatus.status === "available" && (
+                    <button type="button" className="update-button" onClick={() => void onDownloadUpdate()}>
+                      Download {updateStatus.version ? `v${updateStatus.version}` : "Update"}
+                    </button>
+                  )}
+                  {updateStatus.status === "downloaded" && (
+                    <button type="button" className="update-button" onClick={() => void onInstallUpdate()}>
+                      Restart & Install
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="update-button secondary"
+                    onClick={() => void onCheckForUpdates()}
+                    disabled={["checking", "downloading"].includes(updateStatus.status)}
+                  >
+                    {updateStatus.status === "checking" ? "Checking…" :
+                     updateStatus.status === "downloading" ? "Downloading…" : "Check for Updates"}
+                  </button>
+                </div>
               </SettingRow>
+              <div className={`settings-update-message ${updateStatus.status === "error" ? "error" : ""}`}>
+                {updateStatus.status === "idle" && "Current version will be checked against the latest GitHub release."}
+                {updateStatus.status === "checking" && "Checking for updates…"}
+                {updateStatus.status === "available" && `Version ${updateStatus.version || "new"} is available.`}
+                {updateStatus.status === "not-available" && `SmartClip is up to date${updateStatus.version ? ` (v${updateStatus.version})` : ""}.`}
+                {updateStatus.status === "downloading" && `Downloading update… ${Math.round(updateStatus.percent || 0)}%`}
+                {updateStatus.status === "downloaded" && `Version ${updateStatus.version || "new"} is ready to install.`}
+                {updateStatus.status === "error" && (updateStatus.message || "Unable to check or download updates.")}
+              </div>
             </SettingsGroup>
           </>
         )}

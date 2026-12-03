@@ -15,6 +15,8 @@ const path = require("path");
 const fs = require("fs");
 const crypto = require("crypto");
 const net = require("net");
+const { spawn } = require("child_process");
+const { autoUpdater } = require("electron-updater");
 const SmartClipDatabase = require("./database.cjs");
 const { scanHistory } = require("./fileTracker.cjs");
 
@@ -26,9 +28,15 @@ let compactWindow = null;
 let pipeServer = null;
 let tray = null;
 let isQuitting = false;
+let backendProcess = null;
 
 const isDev = !app.isPackaged;
 const DEV_URL = "http://127.0.0.1:5173";
+
+// Give Windows a stable application identity for Taskbar grouping and icon lookup.
+if (process.platform === "win32") {
+  app.setAppUserModelId("com.niolla.smartclip");
+}
 const PIPE_NAME = "\\\\.\\pipe\\SmartClipPipe";
 const CONTROL_PIPE_NAME = "\\\\.\\pipe\\SmartClipControlPipe";
 const PASTE_PIPE_NAME = "\\\\.\\pipe\\SmartClipPastePipe";
@@ -40,7 +48,7 @@ const DEFAULT_SETTINGS = {
   compactClearBehavior: "hide",
   dragDeleteBehavior: "delete",
   launchAtStartup: true,
-  startMinimized: true,
+  startMinimized: false,
   monitoringEnabled: true,
   retentionDays: 30,
   compactItemLimit: 20,
@@ -451,6 +459,81 @@ function startPipeServer() {
   pipeServer.listen(PIPE_NAME, () => console.log("[SmartClip] Named Pipe Server Started"));
 }
 
+function startNativeBackend() {
+  if (backendProcess && !backendProcess.killed) return;
+
+  const backendPath = app.isPackaged
+    ? path.join(process.resourcesPath, "backend", "SmartClipBackend.exe")
+    : path.resolve(__dirname, "../../cpp-backend/build/Release/SmartClipBackend.exe");
+
+  if (!fs.existsSync(backendPath)) {
+    console.error("[SmartClip] Native backend executable not found:", backendPath);
+    return;
+  }
+
+  try {
+    backendProcess = spawn(backendPath, [], {
+      windowsHide: true,
+      stdio: "ignore",
+      detached: false,
+    });
+
+    backendProcess.on("error", (error) => {
+      console.error("[SmartClip] Native backend failed to start:", error);
+      backendProcess = null;
+    });
+
+    backendProcess.on("exit", (code, signal) => {
+      console.log(`[SmartClip] Native backend exited. Code: ${code}, Signal: ${signal}`);
+      backendProcess = null;
+    });
+
+    console.log("[SmartClip] Native backend started:", backendPath);
+  } catch (error) {
+    backendProcess = null;
+    console.error("[SmartClip] Could not launch native backend:", error);
+  }
+}
+
+function sendUpdateStatus(status, details = {}) {
+  const payload = { status, ...details };
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("smartclip:update-status", payload);
+  }
+  if (compactWindow && !compactWindow.isDestroyed()) {
+    compactWindow.webContents.send("smartclip:update-status", payload);
+  }
+}
+
+function configureAutoUpdater() {
+  if (!app.isPackaged) return;
+
+  autoUpdater.autoDownload = false;
+  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.allowPrerelease = false;
+
+  autoUpdater.on("checking-for-update", () => sendUpdateStatus("checking"));
+  autoUpdater.on("update-available", (info) =>
+    sendUpdateStatus("available", { version: info.version })
+  );
+  autoUpdater.on("update-not-available", (info) =>
+    sendUpdateStatus("not-available", { version: info.version })
+  );
+  autoUpdater.on("download-progress", (progress) =>
+    sendUpdateStatus("downloading", {
+      percent: progress.percent,
+      transferred: progress.transferred,
+      total: progress.total,
+    })
+  );
+  autoUpdater.on("update-downloaded", (info) =>
+    sendUpdateStatus("downloaded", { version: info.version })
+  );
+  autoUpdater.on("error", (error) =>
+    sendUpdateStatus("error", { message: error == null ? "Unknown update error" : error.message })
+  );
+}
+
 function loadPage(window, page = "") {
   if (isDev) {
     const url = page ? `${DEV_URL}/#${page}` : DEV_URL;
@@ -514,6 +597,12 @@ function createMainWindow() {
     minWidth: 800,
     minHeight: 600,
     title: "SmartClip",
+    icon: path.join(__dirname, "../build/smartclip.ico"),
+
+    // Use SmartClip's custom title bar instead of the Windows native title bar.
+    frame: false,
+    autoHideMenuBar: true,
+
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,
@@ -573,6 +662,7 @@ async function createCompactWindow() {
     minimizable: false, maximizable: false,
     alwaysOnTop: settings.alwaysOnTop, skipTaskbar: true, autoHideMenuBar: true,
     backgroundColor: "#0b1220",
+    icon: path.join(__dirname, "../build/smartclip.ico"),
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,
@@ -827,9 +917,46 @@ ipcMain.handle("smartclip:copy-image", async (event, id) => {
   }
 });
 
+ipcMain.handle("smartclip:check-for-updates", async () => {
+  if (!app.isPackaged) {
+    return { ok: false, message: "Updates are available only in the installed application." };
+  }
+  try {
+    const result = await autoUpdater.checkForUpdates();
+    return { ok: true, version: result?.updateInfo?.version || null };
+  } catch (error) {
+    sendUpdateStatus("error", { message: error.message });
+    return { ok: false, message: error.message };
+  }
+});
+
+ipcMain.handle("smartclip:download-update", async () => {
+  if (!app.isPackaged) return { ok: false, message: "Updates are available only in the installed application." };
+  try {
+    await autoUpdater.downloadUpdate();
+    return { ok: true };
+  } catch (error) {
+    sendUpdateStatus("error", { message: error.message });
+    return { ok: false, message: error.message };
+  }
+});
+
+ipcMain.handle("smartclip:install-update", () => {
+  if (!app.isPackaged) return false;
+  isQuitting = true;
+  autoUpdater.quitAndInstall(false, true);
+  return true;
+});
+
 ipcMain.on("smartclip:close-compact", closeCompactWindow);
 
 app.whenReady().then(() => {
+  // Configure updater once for the packaged application.
+  configureAutoUpdater();
+
+  // Remove Electron's default application menu (Edit / View / Window).
+  Menu.setApplicationMenu(null);
+
   loadSettings();
   dataDirectory = path.join(app.getPath("appData"), "SmartClip");
   clipboardDatabase = new SmartClipDatabase(path.join(dataDirectory, "clipboard.db"));
@@ -846,6 +973,7 @@ app.whenReady().then(() => {
   }, 60000);
   fileScanTimer.unref();
   try { app.setLoginItemSettings({ openAtLogin: settings.launchAtStartup }); } catch (error) { console.error("Unable to configure Windows startup:", error); }
+  startNativeBackend();
   startPipeServer();
   // Apply the saved ON/OFF state to the native Windows clipboard listener.
   sendNativeMonitoringCommand(settings.monitoringEnabled);
@@ -862,6 +990,10 @@ app.on("before-quit", () => {
 
 app.on("will-quit", () => {
   globalShortcut.unregisterAll();
+  if (backendProcess && !backendProcess.killed) {
+    backendProcess.kill();
+    backendProcess = null;
+  }
   if (clipboardDatabase) {
     clipboardDatabase.close();
     clipboardDatabase = null;
