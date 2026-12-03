@@ -1046,7 +1046,7 @@
 }
 
 .compact-items::-webkit-scrollbar-thumb:hover,
-.compact-preview-content::-webkit-scrollbar-thumb:hover-thumb:hover {
+.compact-preview-content::-webkit-scrollbar-thumb:hover {
   background: #5277a1;
 }
 
