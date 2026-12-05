@@ -216,14 +216,14 @@ Clipboard contents may include sensitive information. Use SmartClip on a device 
 | Current Version | 1.0.1 |
 | Architecture | x64 |
 | Platform | Windows 10 & 11 |
-| Developer | Isuru Bimsara |
+| Developer | Isuru B Suraweera |
 | Status | Released |
 
 ---
 
 ## 👨‍💻 Developer
 
-**Isuru Bimsara**
+**Isuru B Suraweera**
 
 Undergraduate Information Technology Student
 
