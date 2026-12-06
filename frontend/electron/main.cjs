@@ -15,6 +15,7 @@ const path = require("path");
 const fs = require("fs");
 const crypto = require("crypto");
 const net = require("net");
+const { fileURLToPath } = require("url");
 const { spawn } = require("child_process");
 const { autoUpdater } = require("electron-updater");
 const SmartClipDatabase = require("./database.cjs");
@@ -29,6 +30,17 @@ let pipeServer = null;
 let tray = null;
 let isQuitting = false;
 let backendProcess = null;
+
+// Only one SmartClip process may own the clipboard listener, named pipes and tray icon.
+const hasSingleInstanceLock = app.requestSingleInstanceLock();
+if (!hasSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on("second-instance", () => {
+    // Reuse the existing process instead of creating another tray icon/backend.
+    showMainWindow();
+  });
+}
 
 const isDev = !app.isPackaged;
 const DEV_URL = "http://127.0.0.1:5173";
@@ -399,63 +411,117 @@ function getImageFingerprint(imageBuffer) {
 function startPipeServer() {
   pipeServer = net.createServer((socket) => {
     let buffer = "";
+    let closed = false;
+    socket.setTimeout(10000, () => socket.destroy(new Error("Clipboard pipe request timed out.")));
+
     socket.on("data", async (chunk) => {
+      if (closed) return;
+
       buffer += chunk.toString("utf8");
+      // A single JSON-lines message must never exceed the native image payload limit
+      // plus a small allowance for JSON metadata.
+      if (Buffer.byteLength(buffer, "utf8") > 36 * 1024 * 1024) {
+        closed = true;
+        socket.destroy(new Error("Clipboard pipe message exceeded the maximum size."));
+        return;
+      }
+
       const messages = buffer.split("\n");
       buffer = messages.pop() || "";
+
       for (const message of messages) {
         if (!message.trim()) continue;
+
         try {
           const data = JSON.parse(message);
+          if (!data || typeof data !== "object" || Array.isArray(data)) continue;
           if (!settings.monitoringEnabled) continue;
+
           if (data.type === "image") {
-            // The native C++ backend sends the exact clipboard pixels as PNG Base64.
-            // Convert them to a Buffer because database.cjs stores imageData as a SQLite BLOB.
             if (
               typeof data.imageBase64 !== "string" ||
-              data.imageBase64.length === 0 ||
-              !/^[A-Za-z0-9+/]+={0,2}$/.test(data.imageBase64)
+              data.imageBase64.length < 12 ||
+              data.imageBase64.length > 36 * 1024 * 1024 ||
+              data.imageBase64.length % 4 !== 0 ||
+              !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(data.imageBase64)
             ) {
-              console.warn("[SmartClip] Native backend sent an invalid or empty image payload.");
+              console.warn("[SmartClip] Native backend sent an invalid image payload.");
               continue;
             }
 
-            // The C++ backend caps the PNG payload at 25 MB.
-            data.imageData = Buffer.from(data.imageBase64, "base64");
+            const decoded = Buffer.from(data.imageBase64, "base64");
+            if (
+              decoded.length < 8 ||
+              decoded.length > 25 * 1024 * 1024 ||
+              decoded.toString("base64") !== data.imageBase64
+            ) {
+              console.warn("[SmartClip] Native backend image payload failed size or encoding validation.");
+              continue;
+            }
+
+            data.imageData = decoded;
             delete data.imageBase64;
-
-            if (!data.imageData.length) {
-              console.warn("[SmartClip] Decoded clipboard image is empty.");
+            data.content = typeof data.content === "string" ? data.content : "{}";
+          } else if (data.type === "files") {
+            if (
+              !Array.isArray(data.files) ||
+              data.files.length === 0 ||
+              data.files.length > 128 ||
+              !data.files.every((filePath) =>
+                typeof filePath === "string" &&
+                filePath.length > 0 &&
+                filePath.length <= 32768 &&
+                path.win32.isAbsolute(filePath)
+              )
+            ) {
+              console.warn("[SmartClip] Native backend sent invalid file references.");
               continue;
             }
-
-            data.content = data.content || "{}";
+          } else if (data.type === "text") {
+            if (typeof data.content !== "string" || data.content.length === 0 || data.content.length > 2 * 1024 * 1024) {
+              console.warn("[SmartClip] Native backend sent invalid text content.");
+              continue;
+            }
+          } else {
+            console.warn("[SmartClip] Native backend sent an unsupported clipboard type.");
+            continue;
           }
 
           const fingerprint = data.type === "files"
-            ? JSON.stringify(data.files || [])
+            ? JSON.stringify(data.files)
             : data.type === "image"
               ? getImageFingerprint(data.imageData)
-              : `${data.type || "text"}:${data.content || ""}`;
+              : `text:${data.content}`;
           const expires = selfClipboardWrites.get(fingerprint);
           if (expires && expires > Date.now()) {
             selfClipboardWrites.delete(fingerprint);
             console.log("[SmartClip] Ignored SmartClip-originated clipboard update.");
             continue;
           }
+
           const item = addClipboardItem(data);
           if (item) {
             console.log("[SmartClip] Received:", item.category, item.type);
-            sendClipboardUpdate(item);
+            // Keep both renderer windows in sync from the same database snapshot.
+            // This also handles duplicate items whose updated_at moves to the top.
+            broadcastHistory();
           }
         } catch (error) {
           console.error("[SmartClip] Invalid clipboard message:", error.message);
         }
       }
     });
-    socket.on("error", (error) => console.error("Pipe connection error:", error.message));
+
+    socket.on("error", (error) => {
+      console.error("[SmartClip] Pipe connection error:", error.message);
+    });
+    socket.on("close", () => {
+      closed = true;
+      buffer = "";
+    });
   });
-  pipeServer.on("error", (error) => console.error("Named Pipe Server error:", error.message));
+
+  pipeServer.on("error", (error) => console.error("[SmartClip] Named Pipe Server error:", error.message));
   pipeServer.listen(PIPE_NAME, () => console.log("[SmartClip] Named Pipe Server Started"));
 }
 
@@ -534,6 +600,67 @@ function configureAutoUpdater() {
   );
 }
 
+function assertTrustedIpcSender(event, allowedWindow = "both") {
+  if (!event || !event.sender || !event.senderFrame) {
+    throw new Error("Untrusted IPC request.");
+  }
+
+  const sender = event.sender;
+  const isMain = !!(mainWindow && !mainWindow.isDestroyed() && sender === mainWindow.webContents);
+  const isCompact = !!(compactWindow && !compactWindow.isDestroyed() && sender === compactWindow.webContents);
+  const allowed = allowedWindow === "main" ? isMain
+    : allowedWindow === "compact" ? isCompact
+      : (isMain || isCompact);
+
+  if (!allowed || event.senderFrame !== sender.mainFrame) {
+    throw new Error("IPC request rejected: sender is not an application window.");
+  }
+
+  let senderUrl;
+  try {
+    senderUrl = new URL(event.senderFrame.url);
+  } catch {
+    throw new Error("IPC request rejected: invalid sender URL.");
+  }
+
+  if (isDev) {
+    if (senderUrl.origin !== new URL(DEV_URL).origin) {
+      throw new Error("IPC request rejected: unexpected development origin.");
+    }
+  } else {
+    const expectedFile = path.resolve(__dirname, "../dist/index.html");
+    if (senderUrl.protocol !== "file:" || path.resolve(fileURLToPath(senderUrl)) !== expectedFile) {
+      throw new Error("IPC request rejected: unexpected application document.");
+    }
+  }
+}
+
+function isValidItemId(value) {
+  const id = Number(value);
+  return Number.isSafeInteger(id) && id > 0;
+}
+
+function hardenWindowNavigation(window) {
+  window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  window.webContents.on("will-navigate", (event, targetUrl) => {
+    let target;
+    try {
+      target = new URL(targetUrl);
+    } catch {
+      event.preventDefault();
+      return;
+    }
+
+    const allowed = isDev
+      ? target.origin === new URL(DEV_URL).origin
+      : target.protocol === "file:" &&
+        path.resolve(fileURLToPath(target)) === path.resolve(__dirname, "../dist/index.html");
+
+    if (!allowed) event.preventDefault();
+  });
+  window.webContents.on("will-attach-webview", (event) => event.preventDefault());
+}
+
 function loadPage(window, page = "") {
   if (isDev) {
     const url = page ? `${DEV_URL}/#${page}` : DEV_URL;
@@ -607,8 +734,12 @@ function createMainWindow() {
       preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,
       nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
     },
   });
+  hardenWindowNavigation(mainWindow);
   loadPage(mainWindow);
   if (settings.startMinimized) mainWindow.once("ready-to-show", () => mainWindow && mainWindow.hide());
 
@@ -667,8 +798,12 @@ async function createCompactWindow() {
       preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,
       nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
     },
   });
+  hardenWindowNavigation(compactWindow);
   loadPage(compactWindow, "compact");
   compactWindow.once("ready-to-show", () => {
     if (compactWindow && !compactWindow.isDestroyed()) {
@@ -693,14 +828,16 @@ function registerShortcuts(accelerator = settings.shortcut) {
   return true;
 }
 
-ipcMain.handle("smartclip:minimize-main", () => {
+ipcMain.handle("smartclip:minimize-main", (event) => {
+  assertTrustedIpcSender(event, "main");
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.minimize();
   }
   return true;
 });
 
-ipcMain.handle("smartclip:toggle-main-maximize", () => {
+ipcMain.handle("smartclip:toggle-main-maximize", (event) => {
+  assertTrustedIpcSender(event, "main");
   if (!mainWindow || mainWindow.isDestroyed()) return false;
 
   if (mainWindow.isMaximized()) {
@@ -712,14 +849,16 @@ ipcMain.handle("smartclip:toggle-main-maximize", () => {
   return mainWindow.isMaximized();
 });
 
-ipcMain.handle("smartclip:close-main", () => {
+ipcMain.handle("smartclip:close-main", (event) => {
+  assertTrustedIpcSender(event, "main");
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.hide();
   }
   return true;
 });
 
-ipcMain.handle("smartclip:rescan-files", async () => {
+ipcMain.handle("smartclip:rescan-files", async (event) => {
+  assertTrustedIpcSender(event);
   if (!clipboardDatabase) return [];
   await scanHistory(clipboardDatabase);
   broadcastHistory();
@@ -727,15 +866,20 @@ ipcMain.handle("smartclip:rescan-files", async () => {
 });
 
 ipcMain.handle("smartclip:get-history", (event) => {
+  assertTrustedIpcSender(event);
   return getVisibleHistory(!!(compactWindow && event.sender === compactWindow.webContents));
 });
 
-ipcMain.handle("smartclip:delete-item", (_event, id) => {
+ipcMain.handle("smartclip:delete-item", (event, id) => {
+  assertTrustedIpcSender(event);
+  if (!isValidItemId(id)) throw new Error("Invalid history item ID.");
   const itemId = Number(id);
   return deleteItemsByIds([itemId]);
 });
 
-ipcMain.handle("smartclip:toggle-pin", (_event, id) => {
+ipcMain.handle("smartclip:toggle-pin", (event, id) => {
+  assertTrustedIpcSender(event);
+  if (!isValidItemId(id)) throw new Error("Invalid history item ID.");
   if (!clipboardDatabase) return null;
   const item = clipboardDatabase.togglePin(Number(id));
   if (!item) return null;
@@ -743,7 +887,8 @@ ipcMain.handle("smartclip:toggle-pin", (_event, id) => {
   return { ...item, pinned: Boolean(item.pinned), time: formatItemTime(item.updated_at) };
 });
 
-ipcMain.handle("smartclip:clear-history", () => {
+ipcMain.handle("smartclip:clear-history", (event) => {
+  assertTrustedIpcSender(event, "main");
   if (!clipboardDatabase) return false;
   const removed = clipboardDatabase.clearHistory();
   removed.forEach(removeImageFile);
@@ -752,7 +897,9 @@ ipcMain.handle("smartclip:clear-history", () => {
   return true;
 });
 
-ipcMain.handle("smartclip:compact-delete-item", (_event, id) => {
+ipcMain.handle("smartclip:compact-delete-item", (event, id) => {
+  assertTrustedIpcSender(event);
+  if (!isValidItemId(id)) throw new Error("Invalid history item ID.");
   const itemId = Number(id);
   if (settings.dragDeleteBehavior === "delete") return deleteItemsByIds([itemId]);
   if (clipboardDatabase && clipboardDatabase.getItem(itemId)) compactHiddenIds.add(itemId);
@@ -760,7 +907,8 @@ ipcMain.handle("smartclip:compact-delete-item", (_event, id) => {
   return true;
 });
 
-ipcMain.handle("smartclip:clear-compact-view", () => {
+ipcMain.handle("smartclip:clear-compact-view", (event) => {
+  assertTrustedIpcSender(event);
   if (settings.compactClearBehavior === "delete") {
     return deleteItemsByIds(clipboardDatabase ? clipboardDatabase.getHistory().map((item) => item.id) : []);
   }
@@ -769,8 +917,12 @@ ipcMain.handle("smartclip:clear-compact-view", () => {
   return true;
 });
 
-ipcMain.handle("smartclip:get-settings", () => ({ ...settings }));
-ipcMain.handle("smartclip:update-settings", (_event, nextSettings) => {
+ipcMain.handle("smartclip:get-settings", (event) => {
+  assertTrustedIpcSender(event);
+  return { ...settings };
+});
+ipcMain.handle("smartclip:update-settings", (event, nextSettings) => {
+  assertTrustedIpcSender(event, "main");
   if (!nextSettings || typeof nextSettings !== "object") throw new Error("Invalid settings");
   const previous = { ...settings };
   const candidate = {
@@ -815,6 +967,8 @@ ipcMain.handle("smartclip:update-settings", (_event, nextSettings) => {
 });
 
 ipcMain.handle("smartclip:select-file-item", async (event, id) => {
+  assertTrustedIpcSender(event);
+  if (!isValidItemId(id)) throw new Error("Invalid history item ID.");
   if (!clipboardDatabase) {
     throw new Error("Clipboard database is not ready.");
   }
@@ -834,7 +988,13 @@ ipcMain.handle("smartclip:select-file-item", async (event, id) => {
   if (
     !Array.isArray(filePaths) ||
     filePaths.length === 0 ||
-    !filePaths.every((filePath) => typeof filePath === "string" && filePath.trim())
+    filePaths.length > 128 ||
+    !filePaths.every((filePath) =>
+      typeof filePath === "string" &&
+      filePath.trim().length > 0 &&
+      filePath.length <= 32768 &&
+      path.win32.isAbsolute(filePath)
+    )
   ) {
     throw new Error("No valid file paths were saved for this item.");
   }
@@ -861,8 +1021,12 @@ ipcMain.handle("smartclip:select-file-item", async (event, id) => {
 });
 
 ipcMain.handle("smartclip:select-item", async (event, content) => {
+  assertTrustedIpcSender(event);
+
   try {
-    if (typeof content !== "string") throw new Error("Invalid clipboard content");
+    if (typeof content !== "string" || content.length > 2 * 1024 * 1024) {
+      throw new Error("Invalid clipboard content.");
+    }
     selfClipboardWrites.set(`text:${content}`, Date.now() + 5000);
     clipboard.writeText(content);
 
@@ -877,6 +1041,8 @@ ipcMain.handle("smartclip:select-item", async (event, content) => {
 });
 
 ipcMain.handle("smartclip:copy-image", async (event, id) => {
+  assertTrustedIpcSender(event);
+  if (!isValidItemId(id)) return false;
   let fingerprint = null;
 
   try {
@@ -917,7 +1083,8 @@ ipcMain.handle("smartclip:copy-image", async (event, id) => {
   }
 });
 
-ipcMain.handle("smartclip:check-for-updates", async () => {
+ipcMain.handle("smartclip:check-for-updates", async (event) => {
+  assertTrustedIpcSender(event, "main");
   if (!app.isPackaged) {
     return { ok: false, message: "Updates are available only in the installed application." };
   }
@@ -930,7 +1097,8 @@ ipcMain.handle("smartclip:check-for-updates", async () => {
   }
 });
 
-ipcMain.handle("smartclip:download-update", async () => {
+ipcMain.handle("smartclip:download-update", async (event) => {
+  assertTrustedIpcSender(event, "main");
   if (!app.isPackaged) return { ok: false, message: "Updates are available only in the installed application." };
   try {
     await autoUpdater.downloadUpdate();
@@ -941,16 +1109,27 @@ ipcMain.handle("smartclip:download-update", async () => {
   }
 });
 
-ipcMain.handle("smartclip:install-update", () => {
+ipcMain.handle("smartclip:install-update", (event) => {
+  assertTrustedIpcSender(event, "main");
   if (!app.isPackaged) return false;
   isQuitting = true;
   autoUpdater.quitAndInstall(false, true);
   return true;
 });
 
-ipcMain.on("smartclip:close-compact", closeCompactWindow);
+ipcMain.on("smartclip:close-compact", (event) => {
+  try {
+    assertTrustedIpcSender(event);
+    if (compactWindow && event.sender === compactWindow.webContents) closeCompactWindow();
+  } catch (error) {
+    console.warn("[SmartClip] Rejected close-compact IPC:", error.message);
+  }
+});
 
 app.whenReady().then(() => {
+  // A second process must never start another database, tray icon or native listener.
+  if (!hasSingleInstanceLock) return;
+
   // Configure updater once for the packaged application.
   configureAutoUpdater();
 
@@ -990,6 +1169,10 @@ app.on("before-quit", () => {
 
 app.on("will-quit", () => {
   globalShortcut.unregisterAll();
+  if (tray) {
+    tray.destroy();
+    tray = null;
+  }
   if (backendProcess && !backendProcess.killed) {
     backendProcess.kill();
     backendProcess = null;

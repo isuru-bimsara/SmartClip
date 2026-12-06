@@ -84,17 +84,28 @@ class SmartClipDatabase {
   }
 
   addItem(data) {
-    if (!data || !data.type) return null;
+    if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+    if (!["text", "files", "image"].includes(data.type)) return null;
 
-    let content = data.content || "";
+    let content = typeof data.content === "string" ? data.content : "";
+    if (content.length > 2 * 1024 * 1024) return null;
     let fileMeta = {};
     let imageData = null;
     let imageHash = null;
 
     if (data.type === "files") {
-      if (!Array.isArray(data.files) || !data.files.length) return null;
-      const paths = data.files.filter((f) => typeof f === "string" && f.trim());
-      if (!paths.length) return null;
+      if (
+        !Array.isArray(data.files) ||
+        data.files.length === 0 ||
+        data.files.length > 128 ||
+        !data.files.every((filePath) =>
+          typeof filePath === "string" &&
+          filePath.trim().length > 0 &&
+          filePath.length <= 32768 &&
+          path.win32.isAbsolute(filePath)
+        )
+      ) return null;
+      const paths = data.files;
       content = JSON.stringify(paths);
 
       const first = paths[0];
@@ -113,7 +124,11 @@ class SmartClipDatabase {
     }
 
     if (data.type === "image") {
-      if (!Buffer.isBuffer(data.imageData) || data.imageData.length === 0) return null;
+      if (
+        !Buffer.isBuffer(data.imageData) ||
+        data.imageData.length < 8 ||
+        data.imageData.length > 25 * 1024 * 1024
+      ) return null;
       imageData = data.imageData;
       imageHash = crypto.createHash("sha256").update(imageData).digest("hex");
 
@@ -137,7 +152,10 @@ class SmartClipDatabase {
     if (data.type === "text" && !content.trim()) return null;
 
     const now = new Date().toISOString();
-    const category = data.category || (data.type === "image" ? "Images" : "Text");
+    const fallbackCategory = data.type === "image" ? "Images" : data.type === "files" ? "Files" : "Text";
+    const category = typeof data.category === "string" && data.category.trim().length > 0
+      ? data.category.trim().slice(0, 80)
+      : fallbackCategory;
     const duplicate = data.type === "image"
       ? this.findImageDuplicate.get(imageHash)
       : this.findDuplicate.get(data.type, content);
